@@ -2146,10 +2146,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 <th className="pb-3 pl-3.5 font-semibold">{renderSortButton('Device', 'device')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('IPv4 / MAC', 'ip')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Connection', 'connection')}</th>
-                <th className="pb-3 font-semibold">{renderSortButton('Signal / Link', 'signal')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Link', 'signal')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Uptime', 'uptime')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Lease', 'lease')}</th>
-                <th className="pb-3 font-semibold">{renderSortButton('Network Limit', 'limit')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Limit', 'limit')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Status', 'status')}</th>
                 <th className="pr-3.5 pb-3 text-right font-semibold">Actions</th>
               </tr>
@@ -2283,7 +2283,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           className={`inline-flex w-fit items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-semibold ${connBadge.className}`}
                         >
                           <Cable className="h-3 w-3" />
-                          <span>{connBadge.label}</span>
+                          <span className="text-nowrap">{connBadge.label}</span>
                           {connBadge.subTag && (
                             <span className="font-mono-tabular rounded bg-black/5 px-1 py-[1px] text-[9.5px] font-bold tracking-tight dark:bg-white/10">
                               {connBadge.subTag}
@@ -2297,7 +2297,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     <td className="font-mono-tabular py-3 pr-4">
                       {isWifi && client.rssi !== undefined ? (
                         <div>
-                          <span className={`font-semibold ${rssiTone(client.rssi)}`}>
+                          <span className={`font-semibold text-nowrap ${rssiTone(client.rssi)}`}>
                             {client.rssi} dBm
                           </span>
                           {client.linkSpeedMbps ? (
@@ -2308,7 +2308,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         </div>
                       ) : client.linkSpeedMbps ? (
                         <span
-                          className={`font-semibold ${
+                          className={`font-semibold text-nowrap ${
                             client.linkSpeedMbps >= 1000
                               ? 'text-emerald-700 dark:text-emerald-300'
                               : 'text-violet-700 dark:text-violet-300'
@@ -2322,11 +2322,11 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     </td>
                     <td className="font-mono-tabular py-3 pr-4">
                       {client.active && client.uptimeSeconds !== undefined && client.uptimeSeconds > 0 ? (
-                        <span className="font-medium text-slate-700 dark:text-slate-200">
+                        <span className="font-medium text-slate-700 dark:text-slate-200 text-nowrap">
                           {formatShortUptime(client.uptimeSeconds)}
                         </span>
                       ) : !client.active && client.inactiveSeconds !== undefined && client.inactiveSeconds > 0 ? (
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[11px] text-slate-400 text-nowrap">
                           Idle {formatShortUptime(client.inactiveSeconds)}
                         </span>
                       ) : (
@@ -2364,7 +2364,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         </div>
                       ) : (
                         <div className="flex flex-col items-start gap-0.5">
-                          <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                          <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300 text-nowrap">
                             {client.leaseExpires}
                           </span>
                           {aclMode === 'whitelist' && (
@@ -2471,7 +2471,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 <Pin className="h-3.5 w-3.5 text-indigo-500" />
                 Offline Static / Whitelisted DHCP Bindings ({offlineStaticLeases.length})
               </span>
-              <span className="text-[11px] text-slate-400">Stored in /etc/config/dhcp</span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {offlineStaticLeases.map((lease) => (
@@ -3762,7 +3761,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     Add DHCP MAC Rule
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Pre-register an offline MAC to Whitelist or Blacklist
+                    Pick a connected device or enter a MAC address manually
                   </p>
                 </div>
               </div>
@@ -3808,6 +3807,105 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
 
             <div className="mt-4 space-y-3 text-xs">
+              {clients.length > 0 && (() => {
+                const pickerClients = [...clients].sort((a, b) => {
+                  if (a.active !== b.active) return a.active ? -1 : 1
+                  return getClientDisplayName(a).localeCompare(getClientDisplayName(b), undefined, {
+                    sensitivity: 'base',
+                    numeric: true,
+                  })
+                })
+                const selectedMacUpper = manualAclModal.mac.trim().toUpperCase()
+                const matchedClient = pickerClients.find(
+                  (c) => c.mac.toUpperCase() === selectedMacUpper
+                )
+                const handleClearPickedDevice = () => {
+                  setAclError(null)
+                  setManualAclModal({
+                    ...manualAclModal,
+                    mac: '',
+                    ip: `${lanPrefixHint}.`,
+                    name: '',
+                  })
+                }
+                return (
+                  <div className="block">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="manual-acl-device-picker"
+                        className="font-semibold text-slate-600 dark:text-slate-300"
+                      >
+                        Pick from Connected Devices
+                      </label>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <select
+                        id="manual-acl-device-picker"
+                        value={matchedClient ? matchedClient.mac : ''}
+                        onChange={(e) => {
+                          const chosenMac = e.target.value
+                          if (!chosenMac) {
+                            handleClearPickedDevice()
+                            return
+                          }
+                          const chosen = pickerClients.find((c) => c.mac === chosenMac)
+                          if (!chosen) return
+                          setAclError(null)
+                          const suggestedName =
+                            chosen.staticLeaseName ||
+                            chosen.alias ||
+                            (chosen.hostname && chosen.hostname !== chosen.ip ? chosen.hostname : '')
+                          setManualAclModal({
+                            ...manualAclModal,
+                            mac: chosen.mac.toUpperCase(),
+                            ip: chosen.staticLeaseIp || chosen.ip || `${lanPrefixHint}.`,
+                            name: suggestedName,
+                          })
+                        }}
+                        className="w-full min-w-0 rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-slate-900/90 dark:text-slate-100"
+                      >
+                        <option value="">
+                          {matchedClient
+                            ? '— Clear selection (enter MAC manually) —'
+                            : '— Enter MAC manually or select a device —'}
+                        </option>
+                        {pickerClients.map((c) => {
+                          const label = getClientDisplayName(c)
+                          const statusTag = c.active ? 'Online' : 'Idle'
+                          const flags: string[] = []
+                          if (c.isCurrentAdmin) flags.push('This Device')
+                          if (isClientStatic(c)) flags.push('Static')
+                          if (isClientBlacklisted(c)) flags.push('Blacklisted')
+                          const disabledForBlacklist =
+                            manualAclModal.tab === 'blacklist' && Boolean(c.isCurrentAdmin)
+                          return (
+                            <option
+                              key={c.mac}
+                              value={c.mac}
+                              disabled={disabledForBlacklist}
+                            >
+                              [{statusTag}] {label} — {c.ip} ({c.mac})
+                              {flags.length > 0 ? ` · ${flags.join(', ')}` : ''}
+                            </option>
+                          )
+                        })}
+                      </select>
+                      {matchedClient && (
+                        <button
+                          type="button"
+                          onClick={handleClearPickedDevice}
+                          title="Cancel selected device & reset fields"
+                          aria-label="Clear selected device"
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white/85 text-slate-500 transition-colors hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:text-rose-300"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()}
+
               <label className="block">
                 <span className="font-semibold text-slate-600 dark:text-slate-300">MAC Address</span>
                 <input
