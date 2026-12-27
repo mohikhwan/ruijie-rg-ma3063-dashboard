@@ -8,10 +8,19 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $ScriptDir
 
-$SshOpts = @("-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa")
-$ScpOpts = @("-O", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa")
+$SshOpts = @(
+    "-o", "ConnectTimeout=10",
+    "-o", "ServerAliveInterval=5",
+    "-o", "ServerAliveCountMax=3",
+    "-o", "HostKeyAlgorithms=+ssh-rsa",
+    "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa"
+)
 
-Write-Host "1/4 Building Ruijie RG-MA3063 Dashboard production bundle..." -ForegroundColor Cyan
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ruijie-deploy-" + [System.Guid]::NewGuid().ToString("N"))
+$TmpStage = Join-Path $TmpDir "stage"
+$TmpBundle = Join-Path $TmpDir "ruijie-dashboard.tar.gz"
+
+Write-Host "1/3 Building Ruijie RG-MA3063 Dashboard production bundle..." -ForegroundColor Cyan
 Push-Location $RootDir
 try {
     npm run build
@@ -33,31 +42,81 @@ try {
         }
     }
 
-    Write-Host "2/4 Preparing directories on $Target..." -ForegroundColor Cyan
-    & ssh @SshOpts $Target "rm -rf /www/dashboard/assets && mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/lib/lua/luci/controller/admin /usr/lib/lua/luci/view/dashboard"
-    if ($LASTEXITCODE -ne 0) { throw "SSH directory preparation failed" }
-
-    Write-Host "3/4 Uploading SPA bundle, Lua API, alert monitor, LuCI view & node agent..." -ForegroundColor Cyan
-    & scp @ScpOpts -r "dist\*" "${Target}:/www/dashboard/"
-    & scp @ScpOpts "openwrt\www\favicon.ico" "${Target}:/www/favicon.ico"
-    & scp @ScpOpts "openwrt\agent\armlogin-agent.py" "openwrt\agent\armlogin-agent-openwrt.uc" "openwrt\agent\install-agent.sh" "${Target}:/www/dashboard/agent/"
-    & scp @ScpOpts "openwrt\www\cgi-bin\dashboard-api" "${Target}:/www/cgi-bin/dashboard-api"
-    & scp @ScpOpts "openwrt\usr\sbin\dashboard-alert-monitor" "${Target}:/usr/sbin/dashboard-alert-monitor"
-    & scp @ScpOpts "openwrt\usr\sbin\dashboard-client-control" "${Target}:/usr/sbin/dashboard-client-control"
-    & scp @ScpOpts "openwrt\etc\init.d\dashboard-client-control" "${Target}:/etc/init.d/dashboard-client-control"
-    & scp @ScpOpts "openwrt\etc\firewall.dashboard-clients" "${Target}:/etc/firewall.dashboard-clients"
-    & scp @ScpOpts "openwrt\usr\lib\lua\luci\controller\admin\dashboard.lua" "${Target}:/usr/lib/lua/luci/controller/admin/dashboard.lua"
-    & scp @ScpOpts "openwrt\usr\lib\lua\luci\view\dashboard\overview.htm" "${Target}:/usr/lib/lua/luci/view/dashboard/overview.htm"
-
-    & ssh @SshOpts $Target "[ -f /etc/dashboard/servers.json ]"
-    if ($LASTEXITCODE -ne 0) {
-        & scp @ScpOpts "openwrt\etc\dashboard\servers.json" "${Target}:/etc/dashboard/servers.json"
+    Write-Host "2/3 Packaging verified OpenWrt bundle (POSIX ustar, single SSH transfer)..." -ForegroundColor Cyan
+    $stageDirs = @(
+        "www\dashboard\agent",
+        "www\cgi-bin",
+        "etc\dashboard",
+        "etc\init.d",
+        "usr\sbin",
+        "usr\lib\lua\luci\controller\admin",
+        "usr\lib\lua\luci\view\dashboard"
+    )
+    foreach ($dir in $stageDirs) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $TmpStage $dir) | Out-Null
     }
 
-    Write-Host "4/4 Setting permissions & reloading LuCI + uhttpd..." -ForegroundColor Cyan
-    $remoteCmd = @'
-chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /etc/init.d/dashboard-client-control /etc/firewall.dashboard-clients /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
-chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /etc/init.d/dashboard-client-control /etc/firewall.dashboard-clients /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
+    Copy-Item -Path "dist\*" -Destination (Join-Path $TmpStage "www\dashboard") -Recurse -Force
+    Copy-Item -Path "openwrt\agent\armlogin-agent.py", "openwrt\agent\armlogin-agent-openwrt.uc", "openwrt\agent\install-agent.sh" -Destination (Join-Path $TmpStage "www\dashboard\agent") -Force
+    Copy-Item -Path "openwrt\www\favicon.ico" -Destination (Join-Path $TmpStage "www\favicon.ico") -Force
+    Copy-Item -Path "openwrt\www\cgi-bin\dashboard-api" -Destination (Join-Path $TmpStage "www\cgi-bin\dashboard-api") -Force
+    Copy-Item -Path "openwrt\usr\sbin\dashboard-alert-monitor" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-alert-monitor") -Force
+    Copy-Item -Path "openwrt\usr\sbin\dashboard-client-control" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-client-control") -Force
+    Copy-Item -Path "openwrt\etc\init.d\dashboard-client-control" -Destination (Join-Path $TmpStage "etc\init.d\dashboard-client-control") -Force
+    Copy-Item -Path "openwrt\etc\firewall.dashboard-clients" -Destination (Join-Path $TmpStage "etc\firewall.dashboard-clients") -Force
+    Copy-Item -Path "openwrt\usr\lib\lua\luci\controller\admin\dashboard.lua" -Destination (Join-Path $TmpStage "usr\lib\lua\luci\controller\admin\dashboard.lua") -Force
+    Copy-Item -Path "openwrt\usr\lib\lua\luci\view\dashboard\overview.htm" -Destination (Join-Path $TmpStage "usr\lib\lua\luci\view\dashboard\overview.htm") -Force
+    Copy-Item -Path "openwrt\etc\dashboard\servers.json" -Destination (Join-Path $TmpStage "etc\dashboard\servers.json.example") -Force
+
+    $remoteInstaller = @'
+#!/bin/sh
+set -eu
+STAGE="$1"
+
+if [ -d /overlay ]; then
+  AVAIL_KB="$(df -k /overlay | awk 'END {print $(NF-2)}')"
+  if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt 1536 ] 2>/dev/null; then
+    echo "ERROR: Insufficient /overlay free space (${AVAIL_KB} KB available, need >= 1536 KB)" >&2
+    exit 1
+  fi
+fi
+
+if [ ! -f "$STAGE/www/dashboard/index.html" ] || [ ! -f "$STAGE/www/cgi-bin/dashboard-api" ]; then
+  echo "ERROR: Deployment bundle missing required files" >&2
+  exit 1
+fi
+
+mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /etc/init.d /usr/sbin /usr/lib/lua/luci/controller/admin /usr/lib/lua/luci/view/dashboard
+
+install_file() {
+  src="$1"
+  dst="$2"
+  mode="$3"
+  tmp_dst="${dst}.deploy.$$"
+  cp -f "$src" "$tmp_dst"
+  chmod "$mode" "$tmp_dst"
+  chown root:root "$tmp_dst"
+  mv -f "$tmp_dst" "$dst"
+}
+
+rm -rf /www/dashboard/assets
+cp -r "$STAGE/www/dashboard/." /www/dashboard/
+install_file "$STAGE/www/favicon.ico" /www/favicon.ico 644
+install_file "$STAGE/www/cgi-bin/dashboard-api" /www/cgi-bin/dashboard-api 755
+install_file "$STAGE/usr/sbin/dashboard-alert-monitor" /usr/sbin/dashboard-alert-monitor 755
+install_file "$STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-client-control 755
+install_file "$STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
+install_file "$STAGE/etc/firewall.dashboard-clients" /etc/firewall.dashboard-clients 755
+install_file "$STAGE/usr/lib/lua/luci/controller/admin/dashboard.lua" /usr/lib/lua/luci/controller/admin/dashboard.lua 644
+install_file "$STAGE/usr/lib/lua/luci/view/dashboard/overview.htm" /usr/lib/lua/luci/view/dashboard/overview.htm 644
+
+if [ ! -f /etc/dashboard/servers.json ]; then
+  install_file "$STAGE/etc/dashboard/servers.json.example" /etc/dashboard/servers.json 644
+fi
+
+chmod +x /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
+chown -R root:root /www/dashboard /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
+
 /etc/init.d/dashboard-client-control enable >/dev/null 2>&1 || true
 if ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
   uci set firewall.dashboard_clients=include
@@ -65,13 +124,60 @@ if ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
   uci set firewall.dashboard_clients.reload="1"
   uci commit firewall >/dev/null 2>&1 || true
 fi
+
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
-/etc/init.d/uhttpd restart
+/etc/init.d/uhttpd restart </dev/null >/dev/null 2>&1
 sync
 '@ -replace "`r`n", "`n"
 
-    & ssh @SshOpts $Target $remoteCmd
-    if ($LASTEXITCODE -ne 0) { throw "Remote activation failed" }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $TmpStage "install-remote.sh"), $remoteInstaller, $utf8NoBom)
+
+    & tar --format=ustar -czf $TmpBundle -C $TmpStage .
+    if ($LASTEXITCODE -ne 0) { throw "Failed to package deployment archive with tar" }
+
+    $bundleSizeKb = [Math]::Round((Get-Item $TmpBundle).Length / 1KB, 1)
+    Write-Host "    Bundle ready: ${bundleSizeKb} KB" -ForegroundColor Gray
+
+    Write-Host "3/3 Uploading, verifying & activating on $Target (1x SSH session)..." -ForegroundColor Cyan
+    $remoteBootstrap = 'T=/tmp/ruijie-deploy.$$.tar.gz; D=/tmp/ruijie-stage.$$; trap "rm -rf $D $T" EXIT INT TERM; cat > $T && [ -s $T ] && tar -tzf $T >/dev/null && mkdir -p $D && tar -xzf $T -C $D && sh $D/install-remote.sh $D'
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "ssh"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $false
+    $psi.RedirectStandardError = $false
+
+    $allArgs = @($SshOpts) + @($Target, $remoteBootstrap)
+    $escapedArgs = $allArgs | ForEach-Object {
+        if ($_ -match '[\s"]') {
+            '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        } else {
+            $_
+        }
+    }
+    $psi.Arguments = ($escapedArgs -join " ")
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+
+    $bundleStream = [System.IO.File]::OpenRead($TmpBundle)
+    try {
+        $bundleStream.CopyTo($proc.StandardInput.BaseStream)
+        $proc.StandardInput.BaseStream.Flush()
+    } catch [System.IO.IOException] {
+        # SSH may close stdin early on auth/network failure; surface its exit code below
+    } finally {
+        $bundleStream.Dispose()
+        $proc.StandardInput.Close()
+    }
+
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) {
+        throw "Remote deployment failed with exit code $($proc.ExitCode)"
+    }
 
     $HostIp = ($Target -split "@")[-1]
     Write-Host ""
@@ -81,4 +187,7 @@ sync
     Write-Host "  -> Live API Endpoint          : http://${HostIp}:8088/cgi-bin/dashboard-api?action=overview"
 } finally {
     Pop-Location
+    if (Test-Path $TmpDir) {
+        Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
+    }
 }
