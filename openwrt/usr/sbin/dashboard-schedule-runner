@@ -1,0 +1,363 @@
+#!/usr/bin/lua
+-- Ruijie RG-MA3063 Router Automation Schedule Runner (OpenWrt 15.05.1 / Lua 5.1)
+-- Handles Scheduled Reboot (with anti-bootloop guard), LED Night Mode, Wi-Fi Night Schedule, and boot reconciliation.
+
+local cjson = require("cjson")
+pcall(function() cjson.encode_empty_table_as_object(false) end)
+
+local SCHEDULES_FILE = "/etc/dashboard/schedules.json"
+local LED_STATE_FILE = "/tmp/dashboard-led-state.json"
+local WIFI_STATE_FILE = "/tmp/dashboard-wifi-sleep.json"
+local MIN_REBOOT_UPTIME_SEC = 300
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function read_json(path)
+	local raw = read_file(path)
+	if not raw or raw == "" then return nil end
+	local ok, val = pcall(cjson.decode, raw)
+	return ok and val or nil
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd, "r")
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return trim(out)
+end
+
+local function shell_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function log_msg(msg)
+	os.execute("logger -t dashboard-schedule " .. shell_quote(msg) .. " 2>/dev/null")
+end
+
+local function read_uptime_sec()
+	local raw = read_file("/proc/uptime") or "0"
+	return tonumber(raw:match("^([0-9%.]+)")) or 0
+end
+
+local function list_led_dirs()
+	local out = run_cmd("ls -1 /sys/class/leds 2>/dev/null")
+	local leds = {}
+	for name in out:gmatch("[^\r\n]+") do
+		name = trim(name)
+		if name ~= "" and name:match("^[%w%._:%-]+$") then
+			leds[#leds + 1] = name
+		end
+	end
+	return leds
+end
+
+local function get_active_trigger(trigger_raw)
+	if not trigger_raw then return "none" end
+	local active = trigger_raw:match("%[([^%]]+)%]")
+	return active or "none"
+end
+
+local function led_status()
+	local leds = list_led_dirs()
+	local saved = read_json(LED_STATE_FILE)
+	local any_on = false
+	for _, name in ipairs(leds) do
+		local b = tonumber(trim(read_file("/sys/class/leds/" .. name .. "/brightness") or "0")) or 0
+		if b > 0 then any_on = true end
+	end
+	local leds_off = (saved ~= nil) or (#leds > 0 and not any_on)
+	return {
+		ledsOff = leds_off,
+		ledCount = #leds,
+	}
+end
+
+local function apply_led_off()
+	local leds = list_led_dirs()
+	local prev = read_json(LED_STATE_FILE) or {}
+	local changed = 0
+
+	for _, name in ipairs(leds) do
+		local base = "/sys/class/leds/" .. name
+		if not prev[name] then
+			local trig = get_active_trigger(read_file(base .. "/trigger"))
+			local bright = tonumber(trim(read_file(base .. "/brightness") or "0")) or 0
+			local max_b = tonumber(trim(read_file(base .. "/max_brightness") or "255")) or 255
+			prev[name] = { trigger = trig, brightness = bright, maxBrightness = max_b }
+		end
+		write_file(base .. "/trigger", "none\n")
+		write_file(base .. "/brightness", "0\n")
+		changed = changed + 1
+	end
+
+	-- Also check Ruijie proprietary LED helper if present on stock firmware
+	if read_file("/sbin/led_ctrl") then
+		os.execute("/sbin/led_ctrl off >/dev/null 2>&1")
+	end
+
+	write_file(LED_STATE_FILE, cjson.encode(prev))
+	log_msg("LEDs turned OFF (" .. tostring(changed) .. " sysfs LEDs)")
+	return true
+end
+
+local function apply_led_on()
+	local leds = list_led_dirs()
+	local prev = read_json(LED_STATE_FILE)
+	local restored = 0
+
+	for _, name in ipairs(leds) do
+		local base = "/sys/class/leds/" .. name
+		local st = type(prev) == "table" and prev[name] or nil
+		if type(st) == "table" then
+			local trig = (type(st.trigger) == "string" and st.trigger ~= "") and st.trigger or "none"
+			write_file(base .. "/trigger", trig .. "\n")
+			if trig == "none" then
+				local b = tonumber(st.brightness) or tonumber(st.maxBrightness) or 1
+				write_file(base .. "/brightness", tostring(b) .. "\n")
+			end
+		else
+			local max_b = tonumber(trim(read_file(base .. "/max_brightness") or "1")) or 1
+			write_file(base .. "/brightness", tostring(max_b) .. "\n")
+		end
+		restored = restored + 1
+	end
+
+	if read_file("/sbin/led_ctrl") then
+		os.execute("/sbin/led_ctrl on >/dev/null 2>&1")
+	end
+
+	os.remove(LED_STATE_FILE)
+	log_msg("LEDs restored ON (" .. tostring(restored) .. " sysfs LEDs)")
+	return true
+end
+
+local function unquote_uci(val)
+	val = trim(val or "")
+	if val:sub(1, 1) == "'" and val:sub(-1) == "'" and #val >= 2 then
+		return val:sub(2, -2):gsub("'\\''", "'")
+	end
+	return val
+end
+
+local function discover_wifi_interfaces()
+	local raw = run_cmd("uci -q show wireless 2>/dev/null")
+	local devices = {}
+	local ifaces = {}
+
+	for line in raw:gmatch("[^\r\n]+") do
+		local dsec = line:match("^wireless%.([^%.=]+)=wifi%-device$")
+		if dsec then
+			devices[dsec] = devices[dsec] or { name = dsec }
+		else
+			local isec = line:match("^wireless%.([^%.=]+)=wifi%-iface$")
+			if isec then
+				ifaces[isec] = ifaces[isec] or { name = isec }
+			else
+				local sec, field, val = line:match("^wireless%.([^%.=]+)%.([%w_]+)=(.*)$")
+				if sec then
+					local v = unquote_uci(val)
+					if devices[sec] then
+						devices[sec][field] = v
+					elseif ifaces[sec] then
+						ifaces[sec][field] = v
+					end
+				end
+			end
+		end
+	end
+
+	local buckets = { ["2.4G"] = {}, ["5G"] = {}, ["guest"] = {} }
+	local dev_buckets = { ["2.4G"] = {}, ["5G"] = {} }
+
+	for dname, d in pairs(devices) do
+		local hw = string.lower(tostring(d.hwmode or d.band or ""))
+		local ch = tonumber(d.channel) or 0
+		local is_5g = hw:find("a") ~= nil or hw:find("5") ~= nil or ch >= 36 or dname:find("1") ~= nil
+		local b = is_5g and "5G" or "2.4G"
+		d._band = b
+		dev_buckets[b][#dev_buckets[b] + 1] = dname
+	end
+
+	for _, iface in pairs(ifaces) do
+		local ifname = iface.ifname
+		if ifname and ifname:match("^[%w_%-]+$") and iface.disabled ~= "1" then
+			local net = string.lower(tostring(iface.network or ""))
+			local ssid = string.lower(tostring(iface.ssid or ""))
+			local is_guest = (net:find("guest") ~= nil) or (ssid:find("guest") ~= nil)
+			if is_guest then
+				buckets["guest"][#buckets["guest"] + 1] = ifname
+			else
+				local dev = devices[iface.device or ""]
+				local band = (dev and dev._band) or (ifname:find("1") and "5G" or "2.4G")
+				buckets[band][#buckets[band] + 1] = ifname
+			end
+		end
+	end
+
+	return buckets, dev_buckets
+end
+
+local function parse_bands_arg(bands_csv)
+	local selected = {}
+	if not bands_csv or bands_csv == "" or bands_csv == "all" then
+		return { ["2.4G"] = true, ["5G"] = true, ["guest"] = true }
+	end
+	for b in tostring(bands_csv):gmatch("[^,]+") do
+		b = trim(b)
+		if b == "2.4G" or b == "5G" or b == "guest" then
+			selected[b] = true
+		end
+	end
+	return selected
+end
+
+local function apply_wifi(turn_on, bands_csv)
+	local selected = parse_bands_arg(bands_csv)
+	local buckets, dev_buckets = discover_wifi_interfaces()
+	local touched = {}
+	local action_word = turn_on and "up" or "down"
+
+	for band in pairs(selected) do
+		for _, ifname in ipairs(buckets[band] or {}) do
+			os.execute("ifconfig " .. shell_quote(ifname) .. " " .. action_word .. " >/dev/null 2>&1")
+			touched[#touched + 1] = ifname
+		end
+	end
+
+	-- Fallback to OpenWrt wifi down/up <radio> if no per-VAP ifnames were found
+	if #touched == 0 then
+		for band in pairs(selected) do
+			for _, dev in ipairs(dev_buckets[band] or {}) do
+				os.execute("wifi " .. action_word .. " " .. shell_quote(dev) .. " >/dev/null 2>&1")
+				touched[#touched + 1] = dev
+			end
+		end
+	end
+
+	if turn_on then
+		os.remove(WIFI_STATE_FILE)
+	else
+		write_file(WIFI_STATE_FILE, cjson.encode({ sleeping = true, bands = bands_csv or "2.4G,5G", at = os.time() }))
+	end
+	log_msg("Wi-Fi " .. action_word .. " applied to: " .. (#touched > 0 and table.concat(touched, ", ") or "none"))
+	return true
+end
+
+local function parse_hhmm(s)
+	if type(s) ~= "string" then return nil end
+	local h, m = s:match("^(%d%d?):(%d%d)$")
+	h, m = tonumber(h), tonumber(m)
+	if not h or not m or h < 0 or h > 23 or m < 0 or m > 59 then return nil end
+	return h * 60 + m
+end
+
+local function is_in_window(now_min, off_min, on_min)
+	if not off_min or not on_min or off_min == on_min then return false end
+	if off_min < on_min then
+		return now_min >= off_min and now_min < on_min
+	else
+		-- Overnight wrap (e.g., 22:00 -> 06:00)
+		return now_min >= off_min or now_min < on_min
+	end
+end
+
+local function day_in_list(day, days)
+	if type(days) ~= "table" or #days == 0 then return true end
+	for _, d in ipairs(days) do
+		if tonumber(d) == day then return true end
+	end
+	return false
+end
+
+local function reconcile_boot()
+	local sched = read_json(SCHEDULES_FILE)
+	if type(sched) ~= "table" then return end
+
+	local now_h = tonumber(run_cmd('date "+%H"')) or 0
+	local now_m = tonumber(run_cmd('date "+%M"')) or 0
+	local now_wday = tonumber(run_cmd('date "+%w"')) or 0 -- 0=Sun..6=Sat
+	local now_min = now_h * 60 + now_m
+
+	-- Reconcile LED state
+	if type(sched.led) == "table" then
+		local should_off = (sched.led.manualOff == true)
+		if not should_off and sched.led.nightModeEnabled == true then
+			local off_m = parse_hhmm(sched.led.offTime)
+			local on_m = parse_hhmm(sched.led.onTime)
+			should_off = is_in_window(now_min, off_m, on_m)
+		end
+		if should_off then
+			apply_led_off()
+		else
+			apply_led_on()
+		end
+	end
+
+	-- Reconcile Wi-Fi schedule (ensure radios come back ON if power returned after wake time)
+	if type(sched.wifi) == "table" and sched.wifi.enabled == true then
+		local off_m = parse_hhmm(sched.wifi.offTime)
+		local on_m = parse_hhmm(sched.wifi.onTime)
+		local bands = type(sched.wifi.bands) == "table" and table.concat(sched.wifi.bands, ",") or "2.4G,5G"
+		local in_off = false
+		if off_m and on_m and is_in_window(now_min, off_m, on_m) then
+			if off_m > on_m and now_min < on_m then
+				-- Past midnight: check yesterday's weekday
+				local prev_day = (now_wday + 6) % 7
+				in_off = day_in_list(prev_day, sched.wifi.days)
+			else
+				in_off = day_in_list(now_wday, sched.wifi.days)
+			end
+		end
+		if in_off then
+			apply_wifi(false, bands)
+		else
+			apply_wifi(true, bands)
+		end
+	end
+end
+
+local cmd = arg[1] or ""
+if cmd == "reboot" then
+	local up = read_uptime_sec()
+	if up < MIN_REBOOT_UPTIME_SEC then
+		log_msg(string.format("Scheduled reboot skipped (anti-bootloop guard: uptime %.0fs < %ds)", up, MIN_REBOOT_UPTIME_SEC))
+		os.exit(0)
+	end
+	log_msg(string.format("Executing scheduled router reboot (uptime %.0fs)", up))
+	os.execute("sync && reboot")
+elseif cmd == "led_off" then
+	apply_led_off()
+elseif cmd == "led_on" then
+	apply_led_on()
+elseif cmd == "led_status" then
+	print(cjson.encode(led_status()))
+elseif cmd == "wifi_off" then
+	apply_wifi(false, arg[2])
+elseif cmd == "wifi_on" then
+	apply_wifi(true, arg[2])
+elseif cmd == "reconcile" then
+	reconcile_boot()
+else
+	io.stderr:write("Usage: dashboard-schedule-runner {reboot|led_off|led_on|led_status|wifi_off|wifi_on|reconcile}\n")
+	os.exit(1)
+end

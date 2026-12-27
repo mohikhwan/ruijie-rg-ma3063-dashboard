@@ -16,11 +16,16 @@ import {
   Settings,
   Shield,
   Terminal,
+  User,
   X,
 } from 'lucide-react'
-import type { NavSection } from '../types/dashboard'
+import type { DashboardUpdateInfo, NavSection } from '../types/dashboard'
+import { CURRENT_APP_VERSION, CURRENT_GIT_SHA } from '../services/api'
 
 const GITHUB_REPO_URL = 'https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard'
+const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`
+const APP_VERSION = CURRENT_APP_VERSION
+const GIT_SHA = CURRENT_GIT_SHA
 
 const GitHubMark: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
@@ -46,6 +51,8 @@ interface SidebarProps {
   routerUrl: string
   username?: string
   onLogout: () => void
+  updateInfo?: DashboardUpdateInfo | null
+  onOpenSystemUpdate?: () => void
 }
 
 const NAV_ITEMS: {
@@ -81,7 +88,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   routerUrl,
   username,
   onLogout,
+  updateInfo,
+  onOpenSystemUpdate,
 }) => {
+  const hasUpdate = Boolean(updateInfo?.updateAvailable && updateInfo?.latestVersion)
   const baseRouter = routerUrl.replace(/\/+$/, '')
   const routerHostOnly = baseRouter.replace(/:\d+$/, '')
   const fwTag = firmwareVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || 'OpenWrt'
@@ -94,7 +104,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? [{ label: 'Ruijie Web', href: `${routerHostOnly}/`, icon: Terminal }]
       : [{ label: 'Terminal', href: `${routerHostOnly}:7681`, icon: Terminal }]),
     { label: 'LuCI Admin', href: `${baseRouter}/cgi-bin/luci/admin/status/overview`, icon: HardDrive },
-    { label: 'GitHub Repo', href: GITHUB_REPO_URL, icon: GitHubMark },
   ]
 
   const renderContent = (isCollapsed: boolean) => (
@@ -288,14 +297,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Footer Status Card */}
+      {/* Footer Status, Account, Version & GitHub */}
       {isCollapsed ? (
         <div className="glass-inset mt-2 flex shrink-0 flex-col items-center gap-1.5 rounded-2xl py-2">
           <div
             title={
               source === 'live'
-                ? `Router Connected (${routerIp} · ${fwTag})`
-                : `Standby Telemetry (${routerIp})`
+                ? `Live · ${routerIp} · OpenWrt ${fwTag}`
+                : `Standby · ${routerIp} · OpenWrt ${fwTag}`
             }
             className="relative flex h-8 w-8 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300"
           >
@@ -313,6 +322,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
             </span>
           </div>
+          {hasUpdate ? (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSystemUpdate?.()
+                onCloseMobile()
+              }}
+              title={`Update available: v${updateInfo?.latestVersion} (installed v${APP_VERSION})`}
+              aria-label="Update available"
+              className="relative flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 transition-colors hover:bg-amber-500/25 dark:text-amber-400"
+            >
+              <GitHubMark className="h-3.5 w-3.5" />
+              <span className="absolute top-0.5 right-0.5 flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+              </span>
+            </button>
+          ) : (
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              title={`GitHub Repo · v${APP_VERSION}${GIT_SHA ? ` (${GIT_SHA})` : ''}`}
+              aria-label="GitHub Repo"
+              className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <GitHubMark className="h-3.5 w-3.5" />
+            </a>
+          )}
           <div className="w-6 border-t border-slate-200/70 dark:border-white/10" />
           <button
             type="button"
@@ -326,33 +364,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       ) : (
         <div className="glass-inset mt-3 shrink-0 rounded-2xl p-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span
-                className={`h-2 w-2 rounded-full ${
+          {/* Authenticated User + Logout */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <div
+                title={
                   source === 'live'
-                    ? 'bg-emerald-500 animate-pulse-dot'
-                    : 'bg-amber-500 animate-pulse-dot'
-                }`}
-              />
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {source === 'live' ? 'Router Connected' : 'Standby Telemetry'}
+                    ? `Live · ${routerIp} · OpenWrt ${fwTag}`
+                    : `Standby · ${routerIp}`
+                }
+                className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400"
+              >
+                <User className="h-3.5 w-3.5" />
+                <span
+                  className={`absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-2 ring-white dark:ring-slate-900 ${
+                    source === 'live' ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
+              </div>
+              <span className="truncate font-mono-tabular text-xs font-semibold text-slate-700 dark:text-slate-200">
+                {username || 'admin'}
               </span>
             </div>
-            <span className="font-mono-tabular text-[10px] font-medium text-slate-400">
-              {fwTag}
-            </span>
-          </div>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-            {source === 'live'
-              ? `Streaming live metrics from ${routerIp} & mini servers.`
-              : `Waiting for /cgi-bin/dashboard-api on ${routerIp}.`}
-          </p>
-          <div className="mt-2.5 flex items-center justify-between border-t border-slate-200/70 pt-2.5 dark:border-white/10">
-            <span className="truncate font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
-              Signed in:{' '}
-              <strong className="text-slate-700 dark:text-slate-200">{username || 'admin'}</strong>
-            </span>
             <button
               type="button"
               onClick={onLogout}
@@ -362,6 +395,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
               Logout
             </button>
           </div>
+
+          {/* App Version + GitHub Repo Link */}
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-[10.5px] dark:border-white/10">
+            <a
+              href={GITHUB_RELEASES_URL}
+              target="_blank"
+              rel="noreferrer"
+              title={`RG-MA3063 Dashboard v${APP_VERSION}${GIT_SHA ? ` (${GIT_SHA})` : ''} — View releases`}
+              className="inline-flex items-center gap-1 font-mono-tabular text-slate-400 transition-colors hover:text-sky-600 dark:text-slate-500 dark:hover:text-sky-400"
+            >
+              <span className="rounded bg-slate-900/[0.05] px-1.5 py-0.5 font-semibold text-slate-600 dark:bg-white/[0.07] dark:text-slate-300">
+                v{APP_VERSION}
+              </span>
+              {GIT_SHA && <span className="text-[9.5px] opacity-75">{GIT_SHA}</span>}
+            </a>
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="group inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 font-medium text-slate-500 transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
+            >
+              <GitHubMark className="h-3.5 w-3.5 text-slate-400 transition-colors group-hover:text-slate-800 dark:group-hover:text-white" />
+              <span>GitHub</span>
+              <ExternalLink className="h-2.5 w-2.5 opacity-55 transition-opacity group-hover:opacity-100" />
+            </a>
+          </div>
+
+          {hasUpdate && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSystemUpdate?.()
+                onCloseMobile()
+              }}
+              className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10.5px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-500/25 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse-dot" />
+                Update available
+              </span>
+              <span className="font-mono-tabular rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px]">
+                v{updateInfo?.latestVersion}
+              </span>
+            </button>
+          )}
         </div>
       )}
     </aside>

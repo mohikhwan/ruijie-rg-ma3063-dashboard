@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="#-spotlight-features-in-v020">What's New in v0.2.0</a> •
   <a href="#-screenshots">Screenshots</a> •
   <a href="#-key-features">Key Features</a> •
   <a href="#%EF%B8%8F-architecture">Architecture</a> •
@@ -44,7 +45,89 @@
 
 ---
 
+## 🚀 Spotlight Features in `v0.2.0`
+
+> Built natively on stock **OpenWrt 15.05.1 (IPQ5018 / Kernel 4.4.60 / Lua 5.1)** — bringing enterprise-grade router control, multi-stream diagnostics, cron automation, and 1-click GitHub OTA updates with zero extra dependencies.
+
+<table>
+  <tr>
+    <td width="33%" valign="top" align="center">
+      <h3>🏎️ Native 4-Stream WAN Speedtest</h3>
+      <p><strong>Live 240° SVG Speedometer Gauge &amp; 60fps Counters</strong></p>
+      <p align="left">
+        Measures true ISP speed directly from the router via 4 parallel <code>curl</code>/<code>dd</code> streams with zero RAM buffering, <strong>HTTP Fast</strong> mode (bypassing IPQ5018 TLS CPU caps), live WAN byte-delta telemetry, trend sparkline &amp; history.
+      </p>
+    </td>
+    <td width="33%" valign="top" align="center">
+      <h3>🎛️ Per-Client QoS &amp; Access Control</h3>
+      <p><strong>Bandwidth Limit + 1-Click Block (IPQ5018 Hardened)</strong></p>
+      <p align="left">
+        Dedicated sortable <strong>Network Limit</strong> column, presets (<code>2–50 Mbps</code> / custom), <code>tc</code> HTB + Kernel 4.4 <code>iptables</code> fallback with automatic <strong>Qualcomm ECM/SFE fast-path bypass</strong>, WAN / Full Network block + Wi-Fi kick, and self-lockout protection.
+      </p>
+    </td>
+    <td width="33%" valign="top" align="center">
+      <h3>🌙 Router Automation &amp; LED Night Mode</h3>
+      <p><strong>Cron-Native Schedules + Boot Reconciliation</strong></p>
+      <p align="left">
+        Automate <strong>Scheduled Reboot</strong> (with <code>&lt; 5m</code> anti-bootloop guard), instant/nightly <strong>LED Dimming</strong>, and <strong>Wi-Fi Night Schedule</strong> (<code>2.4G</code>/<code>5G</code>/<code>Guest</code>) with zero background daemon overhead.
+      </p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top" align="center" colspan="1">
+      <h3>🛡️ DHCP MAC ACL, Static Bindings &amp; Switch Port Control</h3>
+      <p align="left">
+        Redesigned 3-tab <strong>Network &amp; Clients</strong> workspace (<em>Clients &amp; DHCP</em>, <em>ISP &amp; WAN Traffic</em>, <em>Interfaces</em>) featuring <strong>Open / Blacklist / Whitelist</strong> DHCP MAC policies, connected-device picker, 1-click static IP binding (auto-trust), physical <strong>RJ45 Port ON/OFF</strong> switches, and custom device aliases, icons &amp; notes.
+      </p>
+    </td>
+    <td width="50%" valign="top" align="center" colspan="2">
+      <h3>⬆️ 1-Click GitHub OTA Self-Updater &amp; Full Config Backup</h3>
+      <p align="left">
+        Automatic SemVer release detection with sidebar <strong>Update available</strong> badge, 5-step OTA upgrade directly from <strong>GitHub Releases</strong> (SHA256 &amp; <code>/overlay</code> space verified, preserving all <code>/etc/dashboard/*.json</code> configs), single-SSH atomic deploy scripts, and complete 12-section JSON Backup &amp; Restore.
+      </p>
+    </td>
+  </tr>
+</table>
+
+<br />
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/v0.2.0/network-speedtest-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/v0.2.0/network-speedtest-light.png" />
+    <img alt="v0.2.0 On-Demand 4-Stream WAN Speedtest & Speedometer Gauge" src="docs/assets/v0.2.0/network-speedtest-dark.png" width="100%" />
+  </picture>
+  <sub><em>New in v0.2.0 — Native 4-Stream Router WAN Speedtest with 240° SVG Speedometer Gauge, 60fps Counters &amp; Live WAN Traffic.</em></sub>
+</div>
+
+---
+
 ## 📸 Screenshots
+
+### New in `v0.2.0` — QoS, Speedtest, Port Controls, Automation & OTA
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Clients, DHCP MAC ACL &amp; Per-Client Network Limit (Light)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/network-clients-qos-light.png" alt="v0.2.0 Clients, DHCP MAC ACL and Network Limit" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>4-Stream WAN Speedtest &amp; Speedometer Gauge (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/network-speedtest-dark.png" alt="v0.2.0 WAN Speedtest and Speedometer Gauge Dark" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Interfaces, RJ45 Switch Port ON/OFF &amp; Live WAN (Light)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/network-interfaces-light.png" alt="v0.2.0 Interfaces and RJ45 Port ON/OFF" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Schedules, LED Night Mode, Full Backup &amp; GitHub OTA (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/system-schedules-ota-dark.png" alt="v0.2.0 Schedules, LED Night Mode and OTA Update Dark" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ### Desktop — Light & Dark Mode
 
@@ -114,7 +197,7 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
   <tr>
     <td width="50%" valign="top">
       <h4>📡 Router Overview &amp; Hardware Telemetry</h4>
-      Live WAN (<code>pppoe-wan</code>) throughput sparkline, 4-zone IPQ5018 thermal sensors (<code>Z0</code>–<code>Z3</code>), CPU &amp; process breakdown, memory monitor with 1-click <strong>Release RAM</strong>, Conntrack, OverlayFS usage, and quick launch links to Ruijie eWeb &amp; Classic LuCI.
+      Live WAN (<code>pppoe-wan</code>) throughput sparkline, 4-zone IPQ5018 thermal sensors (<code>Z0</code>–<code>Z3</code>), CPU &amp; process breakdown, memory monitor with 1-click <strong>Release RAM</strong>, Conntrack, physical RJ45 switch port mapping, OverlayFS usage, and quick launch links to Ruijie eWeb &amp; Classic LuCI.
     </td>
     <td width="50%" valign="top">
       <h4>🔐 OpenWrt Session Authentication</h4>
@@ -123,32 +206,32 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🌐 24/7 ISP Health &amp; WAN Event Logger</h4>
-      Multi-target ICMP probe (Cloudflare <code>1.1.1.1</code>, Google <code>8.8.8.8</code>, and auto-detected ISP Gateway) tracking latency, jitter, packet loss (%), rolling trend graph, and persistent WAN up/down/IP-change history.
+      <h4>🌐 24/7 ISP Health &amp; Multi-Stream WAN Speedtest</h4>
+      Multi-target ICMP probe (Cloudflare <code>1.1.1.1</code>, Google <code>8.8.8.8</code>, ISP Gateway) with latency, jitter, packet loss &amp; WAN outage history — paired with a native <strong>4-Stream On-Demand WAN Speedtest</strong> featuring a live 240° <strong>SVG Speedometer Gauge</strong>, 60fps number counters, and <code>HTTP Fast</code> / <code>HTTPS</code> toggle.
     </td>
     <td width="50%" valign="top">
-      <h4>📶 WiFi / LAN Topology, Uptime &amp; Intruder Alert</h4>
-      Merges Ruijie's <code>/etc/.laninfos.json</code> with DHCP leases to display WiFi <code>2.4G</code>/<code>5G</code>, SSID, RSSI (<code>dBm</code>), LAN Port <code>1–4</code>, link speed, <strong>Router/WAN &amp; Client Uptime</strong>, plus trusted MAC tracking with unknown-device alerts.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h4>🖥️ Mini Servers Fleet Manager</h4>
-      Monitor LAN Linux, Armbian, or secondary OpenWrt nodes via a zero-dependency telemetry agent (<code>armlogin-agent.py</code> / <code>.uc</code>) or ICMP ping, with FLIP drag-and-drop &amp; mobile reordering, LAN client picker, and Docker container counts.
-    </td>
-    <td width="50%" valign="top">
-      <h4>📷 IP Cameras (CCTV) Monitor</h4>
-      Dedicated IP Cameras view &amp; Overview strip featuring ICMP reachability, non-blocking TCP <strong>RTSP port probe (<code>:554</code>)</strong>, snapshot preview, copyable RTSP / <code>ffplay</code> commands, and custom drag-and-drop card ordering.
+      <h4>🎛️ Per-Client Bandwidth Limit &amp; Access Control</h4>
+      Enforce per-device Download/Upload caps directly from a dedicated sortable <strong>Network Limit</strong> column using <code>tc</code> HTB + Kernel 4.4 <code>iptables</code> fallback with automatic <strong>IPQ5018 ECM/SFE fast-path bypass</strong>, plus 1-click <strong>Block WAN</strong> or <strong>Full Network + Wi-Fi Deauth</strong> with self-lockout protection and boot/firewall persistence.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🔔 24/7 Background Webhook Alerts</h4>
-      Cron-driven Lua monitor (<code>/usr/sbin/dashboard-alert-monitor</code>) running every 5 minutes — alerts stay active even when no browser is open. Supports <strong>Telegram</strong> (including <strong>Message Thread ID</strong> for Forum Topics), <strong>ntfy</strong>, and <strong>Discord</strong>.
+      <h4>🛡️ Static DHCP, MAC Whitelist/Blacklist &amp; Device Aliases</h4>
+      3-tab <strong>Network &amp; Clients</strong> workspace with 1-click <strong>Bind Static IP</strong> (synced to <code>/etc/config/dhcp</code> &amp; auto-trusted), <strong>Open / Blacklist / Whitelist</strong> DHCP MAC access policy with connected-device picker, custom device aliases/icons/notes, sortable columns, and per-port <strong>RJ45 ON/OFF</strong> &amp; interface power controls.
     </td>
     <td width="50%" valign="top">
-      <h4>⚡ UX, Search, Controls &amp; PWA</h4>
-      Instant <code>Cmd/Ctrl + K</code> global search, 1-click JSON config backup/restore, confirmed <strong>Reconnect WAN</strong> &amp; <strong>Reboot Router</strong> controls, pre-compressed <code>.gz</code> assets, and fullscreen <strong>PWA</strong> mobile install.
+      <h4>🌙 Scheduled Reboot, LED &amp; Wi-Fi Night Schedules</h4>
+      Zero-daemon OpenWrt cron automation for <strong>Scheduled Reboot</strong> (<code>&lt; 300s</code> anti-bootloop guard), instant/nightly <strong>LED Control</strong>, and <strong>Wi-Fi Night Schedule</strong> (<code>2.4G</code>/<code>5G</code>/<code>Guest</code>) with boot-time reconciliation (<code>/etc/init.d/dashboard-schedules</code>).
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🖥️ Mini Servers Fleet &amp; 📷 IP Cameras (CCTV)</h4>
+      Monitor LAN Linux/Armbian/OpenWrt servers via a zero-dependency telemetry agent (<code>:9109</code>) and IP Cameras via ICMP + non-blocking <strong>RTSP TCP probe (<code>:554</code>)</strong>, snapshot preview, LAN client picker, and FLIP drag-and-drop reordering.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🔔 24/7 Webhook Alerts &amp; ⬆️ 1-Click GitHub OTA Updates</h4>
+      Background Lua alert monitor (<strong>Telegram</strong> Forum Topics, <strong>ntfy</strong>, <strong>Discord</strong>), sidebar <strong>Update available</strong> badge, 1-click verified <strong>GitHub Release OTA self-updater</strong>, 12-section JSON Backup &amp; Restore, <code>Cmd/Ctrl + K</code> global search, collapsible sidebar, and fullscreen <strong>PWA</strong>.
     </td>
   </tr>
 </table>
@@ -165,29 +248,27 @@ flowchart LR
 
   subgraph Router["Ruijie RG-MA3063 (IPQ5018 · OpenWrt 15.05.1)"]
     UHTTPD["uhttpd (:8088)<br/>Serves /www/dashboard (.gz)"]
-    API["Lua CGI Backend<br/>/www/cgi-bin/dashboard-api"]
-    CRON["24/7 Cron Monitor (*/5 min)<br/>/usr/sbin/dashboard-alert-monitor"]
-    SYS["OpenWrt ubus · /proc · /sys/thermal<br/>/etc/.laninfos.json · /etc/dashboard/*.json"]
+    API["Lua 5.1 CGI Backend<br/>/www/cgi-bin/dashboard-api"]
+    RUNNERS["Native Lua 5.1 Runners (/usr/sbin)<br/>alert-monitor · client-control · speedtest<br/>schedule-runner · updater"]
+    SYS["OpenWrt ubus · uci · tc / iptables · ECM<br/>/proc · /sys/leds · /etc/dashboard/*.json"]
   end
 
-  subgraph LAN["Local Network & Webhooks"]
+  subgraph LAN["Local Network, ISP & Cloud"]
     SRV["Mini Servers<br/>Telemetry Agent (:9109)"]
     CAM["IP Cameras<br/>ICMP + RTSP TCP (:554)"]
-    ISP["ISP Targets<br/>1.1.1.1 · 8.8.8.8 · WAN GW"]
-    HOOK["Telegram / ntfy / Discord<br/>Trigger & Recovery Alerts"]
+    ISP["ISP & Speedtest<br/>1.1.1.1 · 8.8.8.8 · Cloudflare Edge"]
+    HOOK["Telegram / ntfy / Discord<br/>& GitHub Releases OTA"]
   end
 
   UI <-->|HTTPS/HTTP + Session Cookie| UHTTPD
   UHTTPD --> API
   API <--> SYS
+  API --> RUNNERS
+  RUNNERS <--> SYS
   API --> SRV
   API --> CAM
-  API --> ISP
-  CRON <--> SYS
-  CRON --> ISP
-  CRON --> SRV
-  CRON --> CAM
-  CRON -->|Webhook POST| HOOK
+  RUNNERS --> ISP
+  RUNNERS -->|Webhook / OTA Release| HOOK
 ```
 
 ### Target Hardware & Footprint
@@ -263,27 +344,39 @@ Open `http://<ROUTER_IP>:8088/cgi-bin/luci` and sign in (or set your `root` pass
 
 ### Option 1: Quick Install from Pre-built Release (No Node.js Required)
 
-Download `ruijie-rg-ma3063-dashboard-v0.1.0-openwrt.tar.gz` from the [**Latest GitHub Release**](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard/releases/latest), then upload and extract it directly onto the router:
+Download `ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz` from the [**Latest GitHub Release**](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard/releases/latest), then upload and extract it directly onto the router:
 
 ```bash
 # 1. Upload pre-built bundle to router
 scp -O -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa \
-  ruijie-rg-ma3063-dashboard-v0.1.0-openwrt.tar.gz admin@<ROUTER_IP>:/tmp/
+  ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz admin@<ROUTER_IP>:/tmp/
 
-# 2. Extract and reload uhttpd
+# 2. Extract, enable boot hooks, and reload uhttpd (preserves /etc/dashboard/*.json)
 ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa admin@<ROUTER_IP> '
   rm -rf /www/dashboard/assets /www/dashboard/index.html &&
-  tar -xzf /tmp/ruijie-rg-ma3063-dashboard-v0.1.0-openwrt.tar.gz -C / &&
-  rm -f /tmp/ruijie-rg-ma3063-dashboard-v0.1.0-openwrt.tar.gz &&
+  tar -xzf /tmp/ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz -C / &&
+  rm -f /tmp/ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz &&
   [ -f /etc/dashboard/servers.json ] || cp /etc/dashboard/servers.json.example /etc/dashboard/servers.json &&
-  chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard &&
+  chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-* /etc/init.d/dashboard-* /etc/firewall.dashboard-clients &&
+  chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-* /etc/init.d/dashboard-* /etc/firewall.dashboard-clients /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard &&
+  /etc/init.d/dashboard-client-control enable >/dev/null 2>&1 || true &&
+  /etc/init.d/dashboard-schedules enable >/dev/null 2>&1 || true &&
+  if ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
+    uci set firewall.dashboard_clients=include
+    uci set firewall.dashboard_clients.path="/etc/firewall.dashboard-clients"
+    uci set firewall.dashboard_clients.reload="1"
+    uci commit firewall >/dev/null 2>&1 || true
+  fi &&
   rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ &&
   /etc/init.d/uhttpd restart &&
   sync
 '
 ```
 
-### Option 2: Build & Deploy from Source (macOS / Linux)
+> [!TIP]
+> Once installed on `v0.2.0+`, future updates can be installed directly inside **System & Logs → Dashboard Version & OTA Update** in 1 click!
+
+### Option 2: Build & Deploy from Source (macOS / Linux — Single SSH Session)
 
 Prerequisites: **Node.js 18+ (LTS)**, `npm`, and **OpenSSH Client** (`ssh` & `scp`).
 
