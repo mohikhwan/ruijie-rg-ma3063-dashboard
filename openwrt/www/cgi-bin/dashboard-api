@@ -12,6 +12,7 @@ local CFG = {
 	SERVERS_FILE = "/etc/dashboard/servers.json",
 	CAMERAS_FILE = "/etc/dashboard/cameras.json",
 	ALERTS_FILE = "/etc/dashboard/alerts.json",
+	SCHEDULES_FILE = "/etc/dashboard/schedules.json",
 	KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json",
 	DHCP_ACL_FILE = "/etc/dashboard/dhcp-acl.json",
 	DEVICE_META_FILE = "/etc/dashboard/device-meta.json",
@@ -25,6 +26,7 @@ local CFG = {
 	SPEEDTEST_STATE_FILE = "/tmp/dashboard-speedtest.json",
 	SPEEDTEST_CANCEL_FILE = "/tmp/dashboard-speedtest.cancel",
 	SPEEDTEST_HISTORY_FILE = "/etc/dashboard/speedtest-history.json",
+	SCHEDULE_RUNNER_BIN = "/usr/sbin/dashboard-schedule-runner",
 	CRONTAB_FILE = "/etc/crontabs/root",
 	ISP_CACHE_FILE = "/tmp/dashboard-isp.json",
 	ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json",
@@ -88,7 +90,153 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands" }
+
+local SCHED = {}
+
+function SCHED.defaults()
+	return {
+		reboot = { enabled = false, days = { 0 }, time = "03:30" },
+		led = { manualOff = false, nightModeEnabled = false, offTime = "22:00", onTime = "06:00" },
+		wifi = { enabled = false, bands = { "2.4G", "5G" }, days = { 0, 1, 2, 3, 4, 5, 6 }, offTime = "00:00", onTime = "06:00" },
+	}
+end
+
+function SCHED.parse_hhmm(s)
+	if type(s) ~= "string" then return nil, nil end
+	local h_s, m_s = s:match("^(%d%d?):(%d%d)$")
+	local h, m = tonumber(h_s), tonumber(m_s)
+	if not h or not m or h < 0 or h > 23 or m < 0 or m > 59 then return nil, nil end
+	return h, m
+end
+
+function SCHED.sanitize_days(raw_days, fallback)
+	if type(raw_days) ~= "table" then return fallback end
+	local seen = {}
+	local out = {}
+	for _, d in ipairs(raw_days) do
+		local n = tonumber(d)
+		if n and n == math.floor(n) and n >= 0 and n <= 6 and not seen[n] then
+			seen[n] = true
+			out[#out + 1] = n
+		end
+	end
+	table.sort(out)
+	return #out > 0 and out or fallback
+end
+
+function SCHED.sanitize_bands(raw_bands)
+	local allowed = { ["2.4G"] = true, ["5G"] = true, ["guest"] = true }
+	local seen = {}
+	local out = {}
+	if type(raw_bands) == "table" then
+		for _, b in ipairs(raw_bands) do
+			if type(b) == "string" and allowed[b] and not seen[b] then
+				seen[b] = true
+				out[#out + 1] = b
+			end
+		end
+	end
+	return #out > 0 and out or { "2.4G", "5G" }
+end
+
+function SCHED.validate(raw)
+	if type(raw) ~= "table" then return nil, "Invalid schedules JSON" end
+	local def = SCHED.defaults()
+	local r = type(raw.reboot) == "table" and raw.reboot or def.reboot
+	local l = type(raw.led) == "table" and raw.led or def.led
+	local w = type(raw.wifi) == "table" and raw.wifi or def.wifi
+
+	local rh, rm = SCHED.parse_hhmm(r.time or def.reboot.time)
+	if not rh then return nil, "Invalid scheduled reboot time (expected HH:MM)" end
+	local loff_h, loff_m = SCHED.parse_hhmm(l.offTime or def.led.offTime)
+	local lon_h, lon_m = SCHED.parse_hhmm(l.onTime or def.led.onTime)
+	if not loff_h or not lon_h then return nil, "Invalid LED schedule time (expected HH:MM)" end
+	local woff_h, woff_m = SCHED.parse_hhmm(w.offTime or def.wifi.offTime)
+	local won_h, won_m = SCHED.parse_hhmm(w.onTime or def.wifi.onTime)
+	if not woff_h or not won_h then return nil, "Invalid Wi-Fi schedule time (expected HH:MM)" end
+
+	return {
+		reboot = {
+			enabled = (r.enabled == true),
+			days = SCHED.sanitize_days(r.days, { 0 }),
+			time = string.format("%02d:%02d", rh, rm),
+		},
+		led = {
+			manualOff = (l.manualOff == true),
+			nightModeEnabled = (l.nightModeEnabled == true),
+			offTime = string.format("%02d:%02d", loff_h, loff_m),
+			onTime = string.format("%02d:%02d", lon_h, lon_m),
+		},
+		wifi = {
+			enabled = (w.enabled == true),
+			bands = SCHED.sanitize_bands(w.bands),
+			days = SCHED.sanitize_days(w.days, { 0, 1, 2, 3, 4, 5, 6 }),
+			offTime = string.format("%02d:%02d", woff_h, woff_m),
+			onTime = string.format("%02d:%02d", won_h, won_m),
+		},
+	}, nil
+end
+
+function SCHED.days_to_cron(days)
+	if #days >= 7 then return "*" end
+	local parts = {}
+	for _, d in ipairs(days) do parts[#parts + 1] = tostring(d) end
+	return table.concat(parts, ",")
+end
+
+function SCHED.shift_days_next(days)
+	if #days >= 7 then return "*" end
+	local seen = {}
+	local out = {}
+	for _, d in ipairs(days) do
+		local nd = (d + 1) % 7
+		if not seen[nd] then
+			seen[nd] = true
+			out[#out + 1] = nd
+		end
+	end
+	table.sort(out)
+	return SCHED.days_to_cron(out)
+end
+
+function SCHED.sync_cron(sched)
+	local cron_raw = read_file(CFG.CRONTAB_FILE) or ""
+	local kept = {}
+	for line in cron_raw:gmatch("[^\n]+") do
+		if not line:find("dashboard%-schedule%-runner") and not line:find("# dashboard%-schedule") then
+			kept[#kept + 1] = line
+		end
+	end
+
+	if sched.reboot.enabled then
+		local h, m = SCHED.parse_hhmm(sched.reboot.time)
+		local d_expr = SCHED.days_to_cron(sched.reboot.days)
+		kept[#kept + 1] = string.format("%d %d * * %s %s reboot # dashboard-schedule", m, h, d_expr, CFG.SCHEDULE_RUNNER_BIN)
+	end
+
+	if sched.led.nightModeEnabled then
+		local oh, om = SCHED.parse_hhmm(sched.led.offTime)
+		local nh, nm = SCHED.parse_hhmm(sched.led.onTime)
+		kept[#kept + 1] = string.format("%d %d * * * %s led_off # dashboard-schedule", om, oh, CFG.SCHEDULE_RUNNER_BIN)
+		kept[#kept + 1] = string.format("%d %d * * * %s led_on # dashboard-schedule", nm, nh, CFG.SCHEDULE_RUNNER_BIN)
+	end
+
+	if sched.wifi.enabled then
+		local oh, om = SCHED.parse_hhmm(sched.wifi.offTime)
+		local nh, nm = SCHED.parse_hhmm(sched.wifi.onTime)
+		local bands_csv = table.concat(sched.wifi.bands, ",")
+		local off_days = SCHED.days_to_cron(sched.wifi.days)
+		local on_days = ((oh * 60 + om) > (nh * 60 + nm)) and SCHED.shift_days_next(sched.wifi.days) or off_days
+		kept[#kept + 1] = string.format("%d %d * * %s %s wifi_off %s # dashboard-schedule", om, oh, off_days, CFG.SCHEDULE_RUNNER_BIN, bands_csv)
+		kept[#kept + 1] = string.format("%d %d * * %s %s wifi_on %s # dashboard-schedule", nm, nh, on_days, CFG.SCHEDULE_RUNNER_BIN, bands_csv)
+	end
+
+	os.execute("mkdir -p /etc/crontabs")
+	write_file(CFG.CRONTAB_FILE, (#kept > 0 and (table.concat(kept, "\n") .. "\n") or ""))
+	os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
+	os.execute("sync")
+end
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -1809,9 +1957,12 @@ if action == "export_backup" then
 	local servers = read_json(CFG.SERVERS_FILE) or {}
 	local cameras = read_json(CFG.CAMERAS_FILE) or {}
 	local alerts = read_json(CFG.ALERTS_FILE)
+	local schedules = read_json(CFG.SCHEDULES_FILE)
 	local known_devices = read_json(CFG.KNOWN_DEVICES_FILE)
 	local device_meta = read_json(CFG.DEVICE_META_FILE)
 	local client_policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	local port_states = read_json(CFG.PORT_STATE_FILE)
+	local speedtest_history = read_json(CFG.SPEEDTEST_HISTORY_FILE)
 	local static_leases, _, ignored_hosts = read_dhcp_hosts()
 	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
 	send_json({
@@ -1821,9 +1972,12 @@ if action == "export_backup" then
 		servers = servers,
 		cameras = cameras,
 		alerts = alerts,
+		schedules = schedules,
 		knownDevices = known_devices,
 		deviceMeta = device_meta,
 		clientPolicies = client_policies,
+		portStates = port_states,
+		speedtestHistory = speedtest_history,
 		staticLeases = static_leases,
 		dhcpAcl = {
 			mode = dhcp_acl.mode,
@@ -1854,6 +2008,19 @@ if action == "import_backup" then
 	end
 	if type(parsed.alerts) == "table" then
 		write_file(CFG.ALERTS_FILE, cjson.encode(parsed.alerts))
+		local cron_raw = read_file(CFG.CRONTAB_FILE) or ""
+		local kept_cron = {}
+		for line in cron_raw:gmatch("[^\n]+") do
+			if not line:find("dashboard%-alert%-monitor") then
+				kept_cron[#kept_cron + 1] = line
+			end
+		end
+		if parsed.alerts.enabled then
+			kept_cron[#kept_cron + 1] = "*/5 * * * * " .. CFG.ALERT_MONITOR_BIN
+		end
+		os.execute("mkdir -p /etc/crontabs")
+		write_file(CFG.CRONTAB_FILE, (#kept_cron > 0 and (table.concat(kept_cron, "\n") .. "\n") or ""))
+		os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
 		restored[#restored + 1] = "alerts"
 	end
 	if type(parsed.knownDevices) == "table" then
@@ -1866,8 +2033,29 @@ if action == "import_backup" then
 	end
 	if type(parsed.clientPolicies) == "table" then
 		write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(parsed.clientPolicies))
-		os.execute(CFG.CLIENT_CONTROL_BIN .. " apply </dev/null >/dev/null 2>&1")
+		if read_file(CFG.CLIENT_CONTROL_BIN) then
+			os.execute("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null >/dev/null 2>&1")
+		end
 		restored[#restored + 1] = "clientPolicies"
+	end
+	if type(parsed.portStates) == "table" then
+		write_file(CFG.PORT_STATE_FILE, cjson.encode(parsed.portStates))
+		restored[#restored + 1] = "portStates"
+	end
+	if type(parsed.speedtestHistory) == "table" then
+		write_file(CFG.SPEEDTEST_HISTORY_FILE, fix_empty_arrays(cjson.encode(parsed.speedtestHistory)))
+		restored[#restored + 1] = "speedtestHistory"
+	end
+	if type(parsed.schedules) == "table" then
+		local valid_sched = SCHED.validate(parsed.schedules)
+		if valid_sched then
+			write_file(CFG.SCHEDULES_FILE, fix_empty_arrays(cjson.encode(valid_sched)))
+			SCHED.sync_cron(valid_sched)
+			if read_file(CFG.SCHEDULE_RUNNER_BIN) then
+				os.execute("(lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " reconcile </dev/null >/dev/null 2>&1) &")
+			end
+			restored[#restored + 1] = "schedules"
+		end
 	end
 	if type(parsed.staticLeases) == "table" and #parsed.staticLeases > 0 then
 		local any_lease = false
@@ -1912,6 +2100,67 @@ if action == "import_backup" then
 	end
 	os.remove(CFG.PROBE_CACHE_FILE)
 	send_json({ ok = true, restored = restored })
+	os.exit(0)
+end
+
+if action == "get_schedules" then
+	local raw_sched = read_json(CFG.SCHEDULES_FILE)
+	local sched = (raw_sched and SCHED.validate(raw_sched)) or SCHED.defaults()
+	local led_out = read_file(CFG.SCHEDULE_RUNNER_BIN) and run_cmd("lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " led_status </dev/null 2>/dev/null") or ""
+	local ok_led, led_info = pcall(cjson.decode, led_out)
+	local led_off = (ok_led and type(led_info) == "table" and led_info.ledsOff == true) or (sched.led.manualOff == true)
+	local led_count = (ok_led and type(led_info) == "table" and tonumber(led_info.ledCount)) or 0
+	send_json({
+		schedules = sched,
+		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+		ledOff = led_off,
+		ledCount = led_count,
+	})
+	os.exit(0)
+end
+
+if action == "save_schedules" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, parsed = pcall(cjson.decode, body)
+	if not ok or type(parsed) ~= "table" then
+		send_json({ ok = false, error = "Invalid schedules JSON" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local sched, err = SCHED.validate(parsed)
+	if not sched then
+		send_json({ ok = false, error = err }, "400 Bad Request")
+		os.exit(0)
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.SCHEDULES_FILE, fix_empty_arrays(cjson.encode(sched)))
+	SCHED.sync_cron(sched)
+	send_json({ ok = true, schedules = sched })
+	os.exit(0)
+end
+
+if action == "set_led" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, parsed = pcall(cjson.decode, body)
+	if not ok or type(parsed) ~= "table" or type(parsed.off) ~= "boolean" then
+		send_json({ ok = false, error = "Expected { off: boolean }" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if not read_file(CFG.SCHEDULE_RUNNER_BIN) then
+		send_json({
+			ok = false,
+			error = "Schedule runner (" .. CFG.SCHEDULE_RUNNER_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local raw_sched = read_json(CFG.SCHEDULES_FILE)
+	local sched = (raw_sched and SCHED.validate(raw_sched)) or SCHED.defaults()
+	sched.led.manualOff = parsed.off
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.SCHEDULES_FILE, fix_empty_arrays(cjson.encode(sched)))
+	os.execute("lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. (parsed.off and " led_off" or " led_on") .. " </dev/null >/dev/null 2>&1; sync")
+	send_json({ ok = true, ledOff = parsed.off })
 	os.exit(0)
 end
 

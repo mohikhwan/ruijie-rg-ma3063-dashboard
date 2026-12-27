@@ -7,6 +7,8 @@ import type {
   DeviceIconKind,
   DhcpAclMode,
   IpCamera,
+  RouterSchedulesConfig,
+  RouterSchedulesResponse,
   SpeedtestStatus,
 } from '../types/dashboard'
 import {
@@ -485,21 +487,31 @@ export async function exportDashboardBackup(
 export async function importDashboardBackup(
   settings: DashboardSettings,
   backup: Record<string, unknown>
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; restored?: string[]; error?: string }> {
   const base = getApiBase(settings)
   try {
     const res = await fetchWithTimeout(
       `${base}?action=import_backup`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(backup),
       },
-      6000
+      10000
     )
-    if (res.ok) return { ok: true }
-    const data = (await res.json()) as { error?: string }
-    return { ok: false, error: data.error || `HTTP ${res.status}` }
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        restored: Array.isArray(data.restored) ? (data.restored as string[]) : undefined,
+      }
+    }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error: (typeof data.error === 'string' && data.error) || `HTTP ${res.status}`,
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Import failed' }
   }
@@ -1053,6 +1065,117 @@ export async function setClientBlockPolicy(
       error:
         (typeof data.error === 'string' && data.error) ||
         `Failed to update block policy (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export const DEFAULT_ROUTER_SCHEDULES: RouterSchedulesConfig = {
+  reboot: {
+    enabled: false,
+    days: [0],
+    time: '03:30',
+  },
+  led: {
+    manualOff: false,
+    nightModeEnabled: false,
+    offTime: '22:00',
+    onTime: '06:00',
+  },
+  wifi: {
+    enabled: false,
+    bands: ['2.4G', '5G'],
+    days: [0, 1, 2, 3, 4, 5, 6],
+    offTime: '00:00',
+    onTime: '06:00',
+  },
+}
+
+export async function fetchRouterSchedules(
+  settings: DashboardSettings
+): Promise<RouterSchedulesResponse> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=get_schedules`,
+      { headers: { Accept: 'application/json' } },
+      4500
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError || !res.ok || isOutdatedActionFallback(res, data)) {
+      return { schedules: DEFAULT_ROUTER_SCHEDULES, localTime: '', ledOff: false, ledCount: 0 }
+    }
+    const parsed = data as Partial<RouterSchedulesResponse>
+    return {
+      schedules: {
+        reboot: { ...DEFAULT_ROUTER_SCHEDULES.reboot, ...(parsed.schedules?.reboot || {}) },
+        led: { ...DEFAULT_ROUTER_SCHEDULES.led, ...(parsed.schedules?.led || {}) },
+        wifi: { ...DEFAULT_ROUTER_SCHEDULES.wifi, ...(parsed.schedules?.wifi || {}) },
+      },
+      localTime: parsed.localTime || '',
+      ledOff: Boolean(parsed.ledOff),
+      ledCount: Number(parsed.ledCount || 0),
+    }
+  } catch {
+    return { schedules: DEFAULT_ROUTER_SCHEDULES, localTime: '', ledOff: false, ledCount: 0 }
+  }
+}
+
+export async function saveRouterSchedules(
+  settings: DashboardSettings,
+  schedules: RouterSchedulesConfig
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=save_schedules`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(schedules),
+      },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to save schedules (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function setRouterLedState(
+  settings: DashboardSettings,
+  off: boolean
+): Promise<{ ok: boolean; ledOff?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_led`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ off }),
+      },
+      5000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true, ledOff: Boolean(data.ledOff) }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to toggle LED (HTTP ${res.status})`,
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }

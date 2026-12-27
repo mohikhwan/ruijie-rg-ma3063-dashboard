@@ -43,7 +43,9 @@ cp openwrt/www/cgi-bin/dashboard-api "${TMP_STAGE}/www/cgi-bin/dashboard-api"
 cp openwrt/usr/sbin/dashboard-alert-monitor "${TMP_STAGE}/usr/sbin/dashboard-alert-monitor"
 cp openwrt/usr/sbin/dashboard-client-control "${TMP_STAGE}/usr/sbin/dashboard-client-control"
 cp openwrt/usr/sbin/dashboard-speedtest "${TMP_STAGE}/usr/sbin/dashboard-speedtest"
+cp openwrt/usr/sbin/dashboard-schedule-runner "${TMP_STAGE}/usr/sbin/dashboard-schedule-runner"
 cp openwrt/etc/init.d/dashboard-client-control "${TMP_STAGE}/etc/init.d/dashboard-client-control"
+cp openwrt/etc/init.d/dashboard-schedules "${TMP_STAGE}/etc/init.d/dashboard-schedules"
 cp openwrt/etc/firewall.dashboard-clients "${TMP_STAGE}/etc/firewall.dashboard-clients"
 cp openwrt/usr/lib/lua/luci/controller/admin/dashboard.lua "${TMP_STAGE}/usr/lib/lua/luci/controller/admin/dashboard.lua"
 cp openwrt/usr/lib/lua/luci/view/dashboard/overview.htm "${TMP_STAGE}/usr/lib/lua/luci/view/dashboard/overview.htm"
@@ -113,7 +115,9 @@ install_file "$TMP_STAGE/www/cgi-bin/dashboard-api" /www/cgi-bin/dashboard-api 7
 install_file "$TMP_STAGE/usr/sbin/dashboard-alert-monitor" /usr/sbin/dashboard-alert-monitor 755
 install_file "$TMP_STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-client-control 755
 install_file "$TMP_STAGE/usr/sbin/dashboard-speedtest" /usr/sbin/dashboard-speedtest 755
+install_file "$TMP_STAGE/usr/sbin/dashboard-schedule-runner" /usr/sbin/dashboard-schedule-runner 755
 install_file "$TMP_STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
+install_file "$TMP_STAGE/etc/init.d/dashboard-schedules" /etc/init.d/dashboard-schedules 755
 install_file "$TMP_STAGE/etc/firewall.dashboard-clients" /etc/firewall.dashboard-clients 755
 install_file "$TMP_STAGE/usr/lib/lua/luci/controller/admin/dashboard.lua" /usr/lib/lua/luci/controller/admin/dashboard.lua 644
 install_file "$TMP_STAGE/usr/lib/lua/luci/view/dashboard/overview.htm" /usr/lib/lua/luci/view/dashboard/overview.htm 644
@@ -126,6 +130,7 @@ chmod +x /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-age
 chown -R root:root /www/dashboard /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
 
 /etc/init.d/dashboard-client-control enable >/dev/null 2>&1 || true
+/etc/init.d/dashboard-schedules enable >/dev/null 2>&1 || true
 if ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
   uci set firewall.dashboard_clients=include
   uci set firewall.dashboard_clients.path="/etc/firewall.dashboard-clients"
