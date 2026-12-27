@@ -43,6 +43,7 @@ try {
     & scp @ScpOpts "openwrt\agent\armlogin-agent.py" "openwrt\agent\armlogin-agent-openwrt.uc" "openwrt\agent\install-agent.sh" "${Target}:/www/dashboard/agent/"
     & scp @ScpOpts "openwrt\www\cgi-bin\dashboard-api" "${Target}:/www/cgi-bin/dashboard-api"
     & scp @ScpOpts "openwrt\usr\sbin\dashboard-alert-monitor" "${Target}:/usr/sbin/dashboard-alert-monitor"
+    & scp @ScpOpts "openwrt\usr\sbin\dashboard-speedtest" "${Target}:/usr/sbin/dashboard-speedtest"
     & scp @ScpOpts "openwrt\usr\lib\lua\luci\controller\admin\dashboard.lua" "${Target}:/usr/lib/lua/luci/controller/admin/dashboard.lua"
     & scp @ScpOpts "openwrt\usr\lib\lua\luci\view\dashboard\overview.htm" "${Target}:/usr/lib/lua/luci/view/dashboard/overview.htm"
 
@@ -53,8 +54,8 @@ try {
 
     Write-Host "4/4 Setting permissions & reloading LuCI + uhttpd..." -ForegroundColor Cyan
     $remoteCmd = @'
-chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
-chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
+chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-speedtest /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
+chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-speedtest /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
 /etc/init.d/uhttpd restart
 sync

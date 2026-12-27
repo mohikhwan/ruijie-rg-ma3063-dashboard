@@ -13,6 +13,11 @@ local CAMERAS_FILE = "/etc/dashboard/cameras.json"
 local ALERTS_FILE = "/etc/dashboard/alerts.json"
 local KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json"
 local ALERT_MONITOR_BIN = "/usr/sbin/dashboard-alert-monitor"
+local SPEEDTEST_BIN = "/usr/sbin/dashboard-speedtest"
+local SPEEDTEST_LOCK_FILE = "/tmp/dashboard-speedtest.lock"
+local SPEEDTEST_STATE_FILE = "/tmp/dashboard-speedtest.json"
+local SPEEDTEST_CANCEL_FILE = "/tmp/dashboard-speedtest.cancel"
+local SPEEDTEST_HISTORY_FILE = "/etc/dashboard/speedtest-history.json"
 local CRONTAB_FILE = "/etc/crontabs/root"
 local ISP_CACHE_FILE = "/tmp/dashboard-isp.json"
 local ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json"
@@ -1349,6 +1354,110 @@ if action == "test_alert" then
 	else
 		send_json({ ok = false, message = out ~= "" and out or "Alert monitor failed" }, "500 Internal Server Error")
 	end
+	os.exit(0)
+end
+
+local function is_speedtest_running()
+	local pid_s = trim(read_file(SPEEDTEST_LOCK_FILE) or "")
+	local pid = tonumber(pid_s)
+	if not pid or pid <= 1 then return false, nil end
+	local f = io.open("/proc/" .. tostring(pid) .. "/stat", "r")
+	if f then
+		f:close()
+		return true, pid
+	end
+	os.remove(SPEEDTEST_LOCK_FILE)
+	return false, nil
+end
+
+if action == "start_speedtest" then
+	local running = is_speedtest_running()
+	if running then
+		send_json({ ok = false, status = "running", error = "A WAN speedtest is already in progress" }, "409 Conflict")
+		os.exit(0)
+	end
+	local proto = (q.protocol == "http") and "http" or "https"
+	if method == "POST" then
+		local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+		if len > 0 then
+			local body = io.stdin:read(len) or ""
+			local ok_b, parsed_b = pcall(cjson.decode, body)
+			if ok_b and type(parsed_b) == "table" and parsed_b.protocol == "http" then
+				proto = "http"
+			end
+		end
+	end
+	os.remove(SPEEDTEST_CANCEL_FILE)
+	local now_ts = os.time()
+	local init_state = {
+		status = "running",
+		phase = "ping",
+		startedAt = now_ts,
+		elapsedSec = 0,
+		downloadMbps = 0,
+		uploadMbps = 0,
+		pingMs = 0,
+		jitterMs = 0,
+		server = "Cloudflare Edge",
+		protocol = proto,
+		testedAt = "",
+		error = "",
+	}
+	write_file(SPEEDTEST_STATE_FILE, cjson.encode(init_state))
+	os.execute("(" .. SPEEDTEST_BIN .. " " .. proto .. " >/dev/null 2>&1) &")
+	send_json({ ok = true, status = "running", phase = "ping", protocol = proto })
+	os.exit(0)
+end
+
+if action == "speedtest_status" then
+	local running = is_speedtest_running()
+	local st = read_json(SPEEDTEST_STATE_FILE) or {
+		status = "idle",
+		phase = "idle",
+		startedAt = 0,
+		elapsedSec = 0,
+		downloadMbps = 0,
+		uploadMbps = 0,
+		pingMs = 0,
+		jitterMs = 0,
+		server = "Cloudflare Edge",
+		protocol = "https",
+		testedAt = "",
+		error = "",
+	}
+	if st.status == "running" then
+		local started = tonumber(st.startedAt) or os.time()
+		local elapsed = math.max(0, os.time() - started)
+		st.elapsedSec = elapsed
+		-- Allow a short startup grace window (3s) before assuming crashed runner
+		if not running and elapsed > 3 then
+			st.status = "error"
+			st.phase = "error"
+			st.error = "Speedtest runner stopped unexpectedly"
+			write_file(SPEEDTEST_STATE_FILE, cjson.encode(st))
+		end
+	end
+	local history = read_json(SPEEDTEST_HISTORY_FILE)
+	if type(history) ~= "table" then history = {} end
+	st.history = history
+	send_json(st)
+	os.exit(0)
+end
+
+if action == "cancel_speedtest" then
+	write_file(SPEEDTEST_CANCEL_FILE, "1\n")
+	local running, pid = is_speedtest_running()
+	if running and pid then
+		-- Terminate child curl/dd/ping processes and runner cleanly
+		os.execute(string.format("for p in /proc/[0-9]*/stat; do pp=$(awk '{print $4}' \"$p\" 2>/dev/null); if [ \"$pp\" = \"%d\" ]; then cp=${p#/proc/}; kill -TERM \"${cp%%/stat}\" 2>/dev/null; fi; done; kill -TERM %d 2>/dev/null", pid, pid))
+	end
+	os.remove(SPEEDTEST_LOCK_FILE)
+	local st = read_json(SPEEDTEST_STATE_FILE) or {}
+	st.status = "cancelled"
+	st.phase = "cancelled"
+	st.error = ""
+	write_file(SPEEDTEST_STATE_FILE, cjson.encode(st))
+	send_json({ ok = true, status = "cancelled" })
 	os.exit(0)
 end
 

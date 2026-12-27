@@ -4,6 +4,7 @@ import type {
   DashboardSettings,
   DashboardSnapshot,
   IpCamera,
+  SpeedtestStatus,
 } from '../types/dashboard'
 import {
   DEFAULT_SETTINGS,
@@ -543,6 +544,76 @@ export async function trustAllClientDevices(
     if (!res.ok) return { ok: false }
     const data = (await res.json()) as { count?: number }
     return { ok: true, count: data.count }
+  } catch {
+    return { ok: false }
+  }
+}
+
+export const EMPTY_SPEEDTEST_STATUS: SpeedtestStatus = {
+  status: 'idle',
+  phase: 'idle',
+  elapsedSec: 0,
+  downloadMbps: 0,
+  uploadMbps: 0,
+  pingMs: 0,
+  jitterMs: 0,
+  server: 'Cloudflare Edge',
+  protocol: 'https',
+  testedAt: '',
+  error: '',
+  history: [],
+}
+
+export async function fetchSpeedtestStatus(settings: DashboardSettings): Promise<SpeedtestStatus> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=speedtest_status`,
+      { headers: { Accept: 'application/json' } },
+      4500
+    )
+    if (!res.ok) return EMPTY_SPEEDTEST_STATUS
+    const data = (await res.json()) as Partial<SpeedtestStatus>
+    return {
+      ...EMPTY_SPEEDTEST_STATUS,
+      ...data,
+      history: Array.isArray(data.history) ? data.history : [],
+    }
+  } catch {
+    return EMPTY_SPEEDTEST_STATUS
+  }
+}
+
+export async function startWanSpeedtest(
+  settings: DashboardSettings,
+  protocol: 'https' | 'http' = 'https'
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=start_speedtest&protocol=${protocol}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ protocol }),
+      },
+      6000
+    )
+    const data = (await res.json()) as { ok?: boolean; error?: string }
+    if (res.ok && data.ok) return { ok: true }
+    return { ok: false, error: data.error || `Unable to start speedtest (HTTP ${res.status})` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function cancelWanSpeedtest(
+  settings: DashboardSettings
+): Promise<{ ok: boolean }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(`${base}?action=cancel_speedtest`, { method: 'POST' }, 5000)
+    return { ok: res.ok }
   } catch {
     return { ok: false }
   }

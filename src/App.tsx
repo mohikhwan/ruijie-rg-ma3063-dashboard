@@ -634,6 +634,7 @@ export const App: React.FC = () => {
               <NetworkView
                 snapshot={snapshot}
                 history={history}
+                settings={settings}
                 searchQuery={searchQuery}
                 onTrustDevice={handleTrustDevice}
                 onUntrustDevice={handleUntrustDevice}
