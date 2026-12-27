@@ -170,6 +170,8 @@ export type ClientBlockMode = 'wan' | 'full'
 export interface ClientControlStatus {
   shaperEngine: 'tc-htb' | 'iptables-hashlimit' | 'none' | string
   wanDevice?: string
+  fastPathMode?: string
+  appliedRules?: number
   blockedCount: number
   limitedCount: number
   appliedAt?: string

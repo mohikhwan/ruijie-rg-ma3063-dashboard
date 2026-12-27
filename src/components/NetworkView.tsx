@@ -135,7 +135,7 @@ function formatKbpsRate(kbps?: number): string {
   return `${kbps} Kbps`
 }
 type NetworkTab = 'clients' | 'isp' | 'interfaces'
-type ClientSortKey = 'device' | 'ip' | 'connection' | 'signal' | 'uptime' | 'lease' | 'status'
+type ClientSortKey = 'device' | 'ip' | 'connection' | 'signal' | 'uptime' | 'lease' | 'limit' | 'status'
 type SortDir = 'asc' | 'desc'
 
 interface PowerConfirmState {
@@ -544,6 +544,18 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         case 'lease': {
           const rank = (c: DhcpClient) => (isClientBlacklisted(c) ? 2 : isClientStatic(c) ? 0 : 1)
           cmp = rank(a) - rank(b)
+          break
+        }
+        case 'limit': {
+          const cap = (c: DhcpClient) => {
+            if (c.blocked) return Number.MAX_SAFE_INTEGER
+            const dn = c.limitDownKbps && c.limitDownKbps > 0 ? c.limitDownKbps : 0
+            const up = c.limitUpKbps && c.limitUpKbps > 0 ? c.limitUpKbps : 0
+            if (dn > 0) return dn
+            if (up > 0) return up
+            return Number.MAX_SAFE_INTEGER - 1
+          }
+          cmp = cap(a) - cap(b)
           break
         }
         case 'status':
@@ -2137,6 +2149,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 <th className="pb-3 font-semibold">{renderSortButton('Signal / Link', 'signal')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Uptime', 'uptime')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Lease', 'lease')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Network Limit', 'limit')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Status', 'status')}</th>
                 <th className="pr-3.5 pb-3 text-right font-semibold">Actions</th>
               </tr>
@@ -2144,7 +2157,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.06]">
               {sortedClients.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-xs text-slate-400">
+                  <td colSpan={9} className="py-8 text-center text-xs text-slate-400">
                     No active or leased clients match the current filter.
                   </td>
                 </tr>
@@ -2230,13 +2243,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                               </span>
                             )}
                           </div>
-                          {hasLimit && !client.blocked && (
-                            <div className="mt-1 inline-flex items-center gap-1 rounded-md bg-indigo-500/12 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
-                              <Gauge className="h-2.5 w-2.5" />
-                              ↓ {formatKbpsRate(client.limitDownKbps)} · ↑{' '}
-                              {formatKbpsRate(client.limitUpKbps)}
-                            </div>
-                          )}
                           {(hasAlias || client.notes) && (
                             <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-slate-400">
                               {hasAlias && (
@@ -2367,6 +2373,45 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                             </span>
                           )}
                         </div>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4">
+                      {client.blocked ? (
+                        <span className="text-[11px] text-slate-400">—</span>
+                      ) : hasLimit ? (
+                        onSetClientLimit ? (
+                          <button
+                            type="button"
+                            onClick={() => openLimitModal(client)}
+                            title="Edit or clear bandwidth limit"
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-500/20 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+                          >
+                            <Gauge className="h-3 w-3 shrink-0" />
+                            <span>
+                              ↓ {formatKbpsRate(client.limitDownKbps)} · ↑{' '}
+                              {formatKbpsRate(client.limitUpKbps)}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            <Gauge className="h-3 w-3 shrink-0" />
+                            <span>
+                              ↓ {formatKbpsRate(client.limitDownKbps)} · ↑{' '}
+                              {formatKbpsRate(client.limitUpKbps)}
+                            </span>
+                          </span>
+                        )
+                      ) : onSetClientLimit ? (
+                        <button
+                          type="button"
+                          onClick={() => openLimitModal(client)}
+                          title="Set bandwidth speed limit"
+                          className="inline-flex items-center gap-1 rounded-lg border border-transparent bg-slate-200/60 px-2 py-0.5 text-[10.5px] font-medium text-slate-500 transition-colors hover:border-indigo-400/40 hover:bg-indigo-500/10 hover:text-indigo-700 dark:bg-white/[0.06] dark:text-slate-400 dark:hover:text-indigo-300"
+                        >
+                          Unlimited
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Unlimited</span>
                       )}
                     </td>
                     <td className="py-3 pr-4">
@@ -2585,6 +2630,14 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </span>
               <span className="font-mono-tabular text-[10.5px] text-slate-400">
                 Shaper: {snapshot.clientControlStatus.shaperEngine}
+                {typeof snapshot.clientControlStatus.appliedRules === 'number' &&
+                snapshot.clientControlStatus.appliedRules > 0
+                  ? ` (${snapshot.clientControlStatus.appliedRules} rules)`
+                  : ''}
+                {snapshot.clientControlStatus.fastPathMode &&
+                snapshot.clientControlStatus.fastPathMode !== 'none'
+                  ? ` · Fast-path: ${snapshot.clientControlStatus.fastPathMode}`
+                  : ''}
                 {snapshot.clientControlStatus.appliedAt
                   ? ` · Synced ${snapshot.clientControlStatus.appliedAt}`
                   : ''}

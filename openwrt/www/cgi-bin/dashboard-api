@@ -1932,6 +1932,9 @@ if action == "set_client_limit" then
 	if payload.hostname and tostring(payload.hostname) ~= "" then
 		entry.hostname = tostring(payload.hostname)
 	end
+	if type(payload.ip) == "string" and ipv4_to_num(trim(payload.ip)) then
+		entry.ip = trim(payload.ip)
+	end
 	entry.limitDownKbps = down_kbps
 	entry.limitUpKbps = up_kbps
 	entry.updatedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
@@ -1942,11 +1945,32 @@ if action == "set_client_limit" then
 		policies[mac] = entry
 	end
 
+	if not read_file(CFG.CLIENT_CONTROL_BIN) then
+		send_json({
+			ok = false,
+			error = "Client control enforcer (" .. CFG.CLIENT_CONTROL_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(policies))
-	local out = run_cmd(CFG.CLIENT_CONTROL_BIN .. " apply </dev/null 2>/dev/null")
+	local out = run_cmd("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null 2>/dev/null")
 	os.execute("sync")
 	local ok_st, ctrl_st = pcall(cjson.decode, out)
+	if (down_kbps > 0 or up_kbps > 0) and (not ok_st or type(ctrl_st) ~= "table" or ctrl_st.shaperEngine == "none" or (tonumber(ctrl_st.appliedRules) or 0) == 0) then
+		local eng = (ok_st and type(ctrl_st) == "table" and tostring(ctrl_st.shaperEngine or "none")) or "failed"
+		local rules = (ok_st and type(ctrl_st) == "table" and tonumber(ctrl_st.appliedRules)) or 0
+		send_json({
+			ok = false,
+			error = string.format(
+				"Bandwidth policy saved, but the router could not enforce it (engine=%s, rules=%d). Check that tc/iptables modules are available and the device has an active IPv4.",
+				eng, rules
+			),
+			status = ok_st and ctrl_st or nil,
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
 	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
 	os.exit(0)
 end
@@ -1986,6 +2010,9 @@ if action == "set_client_block" then
 	if payload.hostname and tostring(payload.hostname) ~= "" then
 		entry.hostname = tostring(payload.hostname)
 	end
+	if type(payload.ip) == "string" and ipv4_to_num(trim(payload.ip)) then
+		entry.ip = trim(payload.ip)
+	end
 	entry.blocked = blocked
 	entry.blockMode = blocked and block_mode or nil
 	entry.updatedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
@@ -1996,11 +2023,26 @@ if action == "set_client_block" then
 		policies[mac] = entry
 	end
 
+	if not read_file(CFG.CLIENT_CONTROL_BIN) then
+		send_json({
+			ok = false,
+			error = "Client control enforcer (" .. CFG.CLIENT_CONTROL_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(policies))
-	local out = run_cmd(CFG.CLIENT_CONTROL_BIN .. " apply </dev/null 2>/dev/null")
+	local out = run_cmd("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null 2>/dev/null")
 	os.execute("sync")
 	local ok_st, ctrl_st = pcall(cjson.decode, out)
+	if blocked and (not ok_st or type(ctrl_st) ~= "table") then
+		send_json({
+			ok = false,
+			error = "Block policy saved, but router enforcer failed to apply firewall rules.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
 	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
 	os.exit(0)
 end

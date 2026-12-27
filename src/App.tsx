@@ -630,6 +630,7 @@ export const App: React.FC = () => {
     const res = await setClientBandwidthLimit(settingsRef.current, {
       mac: payload.client.mac,
       hostname: payload.client.hostname,
+      ip: payload.client.ip,
       limitDownKbps: payload.limitDownKbps,
       limitUpKbps: payload.limitUpKbps,
     })

@@ -994,7 +994,7 @@ export async function setNetworkInterfaceState(
 
 export async function setClientBandwidthLimit(
   settings: DashboardSettings,
-  payload: { mac: string; hostname?: string; limitDownKbps: number; limitUpKbps: number }
+  payload: { mac: string; hostname?: string; ip?: string; limitDownKbps: number; limitUpKbps: number }
 ): Promise<{ ok: boolean; error?: string }> {
   const base = getApiBase(settings)
   try {
