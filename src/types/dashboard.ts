@@ -146,8 +146,26 @@ export interface DhcpAccessControl {
   adminMac?: string | null
 }
 
+export type DeviceIconKind =
+  | 'laptop'
+  | 'smartphone'
+  | 'tablet'
+  | 'server'
+  | 'camera'
+  | 'tv'
+  | 'router'
+  | 'ap'
+  | 'switch'
+  | 'nas'
+  | 'printer'
+  | 'gaming'
+  | 'iot'
+
 export interface DhcpClient {
   hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  notes?: string
   ip: string
   mac: string
   interface: string

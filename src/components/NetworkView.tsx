@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -9,30 +9,36 @@ import {
   CheckCircle2,
   Clock,
   Globe,
-  Laptop,
   Network,
+  Pencil,
   Pin,
   PinOff,
   Plus,
   Radio,
-  Server,
+  RotateCcw,
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Smartphone,
+  Sparkles,
   Trash2,
-  Tv,
   Wifi,
   X,
 } from 'lucide-react'
 import type {
   DashboardSnapshot,
+  DeviceIconKind,
   DhcpAclMode,
   DhcpBlacklistEntry,
   DhcpClient,
   StaticDhcpLease,
   TelemetryPoint,
 } from '../types/dashboard'
+import type { SaveDeviceMetaPayload } from '../services/api'
+import {
+  DEVICE_ICON_OPTIONS,
+  getClientDisplayName,
+  resolveClientIcon,
+} from '../utils/deviceIcons'
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
 
@@ -71,14 +77,7 @@ interface NetworkViewProps {
   onWhitelistAllClients?: (payload?: {
     includeIdle?: boolean
   }) => Promise<{ ok: boolean; added?: number; error?: string }>
-}
-
-function clientIcon(hostname: string) {
-  const lower = hostname.toLowerCase()
-  if (lower.includes('arm') || lower.includes('server') || lower.includes('node')) return Server
-  if (lower.includes('iphone') || lower.includes('android') || lower.includes('pixel')) return Smartphone
-  if (lower.includes('tv')) return Tv
-  return Laptop
+  onSaveDeviceMeta?: (payload: SaveDeviceMetaPayload) => Promise<boolean>
 }
 
 type ClientFilter = 'all' | 'online' | 'static' | 'blacklisted' | 'untrusted' | '5G' | '2.4G' | 'lan'
@@ -134,9 +133,15 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   onAddDhcpBlacklist,
   onRemoveDhcpBlacklist,
   onWhitelistAllClients,
+  onSaveDeviceMeta,
 }) => {
   const [clientFilter, setClientFilter] = useState<ClientFilter>('all')
   const [trustingAll, setTrustingAll] = useState(false)
+  const [editingClient, setEditingClient] = useState<DhcpClient | null>(null)
+  const [aliasInput, setAliasInput] = useState('')
+  const [iconInput, setIconInput] = useState<DeviceIconKind | ''>('')
+  const [notesInput, setNotesInput] = useState('')
+  const [savingMeta, setSavingMeta] = useState(false)
   const [pinModal, setPinModal] = useState<PinModalState | null>(null)
   const [unpinModal, setUnpinModal] = useState<UnpinModalState | null>(null)
   const [blacklistModal, setBlacklistModal] = useState<BlacklistModalState | null>(null)
@@ -169,6 +174,47 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const isClientStatic = (c: DhcpClient) =>
     !isClientBlacklisted(c) && Boolean(c.staticLease || c.leaseExpires === 'Static Lease')
 
+  const openEditModal = (client: DhcpClient) => {
+    setEditingClient(client)
+    setAliasInput(client.alias || '')
+    setIconInput(client.icon || '')
+    setNotesInput(client.notes || '')
+  }
+
+  useEffect(() => {
+    if (!editingClient) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditingClient(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [editingClient])
+
+  const handleSubmitMeta = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingClient || !onSaveDeviceMeta) return
+    setSavingMeta(true)
+    const ok = await onSaveDeviceMeta({
+      mac: editingClient.mac,
+      alias: aliasInput.trim(),
+      icon: iconInput || undefined,
+      notes: notesInput.trim(),
+    })
+    setSavingMeta(false)
+    if (ok) setEditingClient(null)
+  }
+
+  const handleClearMeta = async () => {
+    if (!editingClient || !onSaveDeviceMeta) return
+    setSavingMeta(true)
+    const ok = await onSaveDeviceMeta({
+      mac: editingClient.mac,
+      clear: true,
+    })
+    setSavingMeta(false)
+    if (ok) setEditingClient(null)
+  }
+
   const filteredInterfaces = interfaces.filter((iface) => {
     if (!searchQuery.trim()) return true
     const q = searchQuery.toLowerCase()
@@ -192,6 +238,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     const q = searchQuery.toLowerCase()
     return (
       c.hostname.toLowerCase().includes(q) ||
+      (c.alias ?? '').toLowerCase().includes(q) ||
+      (c.notes ?? '').toLowerCase().includes(q) ||
       c.ip.includes(q) ||
       (c.staticLeaseIp ?? '').includes(q) ||
       c.mac.toLowerCase().includes(q) ||
@@ -913,12 +961,14 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 </tr>
               )}
               {filteredClients.map((client) => {
-                const Icon = clientIcon(client.hostname)
+                const Icon = resolveClientIcon(client)
+                const displayName = getClientDisplayName(client)
+                const hasAlias = Boolean(client.alias && client.alias.trim() !== '' && client.alias.trim() !== client.hostname)
                 const isWifi = client.connectionType === 'wifi'
                 return (
                   <tr
                     key={`${client.ip}-${client.mac}`}
-                    className="transition-colors hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                    className="group transition-colors hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
                   >
                     <td className="py-3 pr-4">
                       <div className="flex items-center gap-2.5">
@@ -932,8 +982,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         </div>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="max-w-[160px] truncate font-semibold text-slate-800 dark:text-slate-100">
-                              {client.hostname}
+                            <span className="max-w-[175px] truncate font-semibold text-slate-800 dark:text-slate-100">
+                              {displayName}
                             </span>
                             {client.isCurrentAdmin && (
                               <span className="inline-flex shrink-0 items-center rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
@@ -947,6 +997,21 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                               </span>
                             )}
                           </div>
+                          {(hasAlias || client.notes) && (
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-slate-400">
+                              {hasAlias && (
+                                <span className="font-mono-tabular max-w-[140px] truncate">
+                                  {client.hostname}
+                                </span>
+                              )}
+                              {hasAlias && client.notes && <span>·</span>}
+                              {client.notes && (
+                                <span className="max-w-[140px] truncate text-slate-500 dark:text-slate-400">
+                                  {client.notes}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -1051,6 +1116,17 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     </td>
                     <td className="py-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        {onSaveDeviceMeta && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(client)}
+                            title="Rename device / choose icon"
+                            aria-label={`Edit alias and icon for ${displayName}`}
+                            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-900/5 hover:text-sky-600 dark:hover:bg-white/10 dark:hover:text-sky-400"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         {isClientBlacklisted(client) ? (
                           <>
                             {onRemoveDhcpBlacklist && (
@@ -1058,7 +1134,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                                 type="button"
                                 disabled={aclBusy}
                                 onClick={() =>
-                                  void handleQuickRemoveBlacklist(client.mac, client.hostname)
+                                  void handleQuickRemoveBlacklist(client.mac, displayName)
                                 }
                                 title="Remove MAC from DHCP blacklist"
                                 className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300"
@@ -1101,7 +1177,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                                         setUnpinModal({
                                           mac: client.mac,
                                           ip: client.staticLeaseIp || client.ip,
-                                          label: client.staticLeaseName || client.hostname,
+                                          label: client.alias || client.staticLeaseName || client.hostname,
                                         })
                                       }}
                                       title={
@@ -1136,9 +1212,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                                   setBlacklistModal({
                                     mac: client.mac,
                                     name:
+                                      client.alias ||
                                       client.staticLeaseName ||
                                       (client.hostname !== client.ip ? client.hostname : ''),
-                                    note: '',
+                                    note: client.notes || '',
                                     hasStaticLease: isClientStatic(client),
                                   })
                                 }}
@@ -1945,6 +2022,175 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           </form>
         </div>
       )}
+
+      {/* Edit Device Alias & Category Icon Modal */}
+      {editingClient && (() => {
+        const PreviewIcon = resolveClientIcon({
+          hostname: editingClient.hostname,
+          alias: aliasInput || undefined,
+          icon: iconInput || undefined,
+        })
+        const hasExistingMeta = Boolean(
+          editingClient.alias || editingClient.icon || editingClient.notes
+        )
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div
+              className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm"
+              onClick={() => setEditingClient(null)}
+            />
+            <form
+              onSubmit={(e) => void handleSubmitMeta(e)}
+              className="glass-panel-strong relative z-10 w-full max-w-md rounded-3xl bg-white/[0.97] p-5 shadow-2xl dark:bg-slate-900/[0.97] sm:p-6"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 ring-1 ring-sky-500/20 dark:text-sky-400">
+                    <PreviewIcon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                      Rename &amp; Tag Device
+                    </h4>
+                    <p className="font-mono-tabular truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {editingClient.ip} · {editingClient.mac}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingClient(null)}
+                  aria-label="Close modal"
+                  className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-900/5 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-4 space-y-4">
+                {/* Friendly Alias Input */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Friendly Alias
+                    </label>
+                    {aliasInput && (
+                      <button
+                        type="button"
+                        onClick={() => setAliasInput('')}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reset to DHCP ({editingClient.hostname})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={48}
+                    autoFocus
+                    value={aliasInput}
+                    onChange={(e) => setAliasInput(e.target.value)}
+                    placeholder={`e.g. Living Room TV (DHCP: ${editingClient.hostname})`}
+                    className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/12 dark:bg-white/[0.06] dark:text-white"
+                  />
+                </div>
+
+                {/* Category Icon Grid */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Device Category Icon
+                    </label>
+                    <span className="text-[10.5px] text-slate-400">
+                      {iconInput ? DEVICE_ICON_OPTIONS.find((o) => o.id === iconInput)?.label : 'Auto-detected'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-5">
+                    <button
+                      type="button"
+                      onClick={() => setIconInput('')}
+                      className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[10px] font-medium transition-colors ${
+                        iconInput === ''
+                          ? 'border-sky-400 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                          : 'border-slate-200/80 bg-white/60 text-slate-600 hover:border-slate-300 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                      }`}
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span className="truncate">Auto</span>
+                    </button>
+                    {DEVICE_ICON_OPTIONS.map((opt) => {
+                      const OptIcon = opt.icon
+                      const active = iconInput === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setIconInput(opt.id)}
+                          className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[10px] font-medium transition-colors ${
+                            active
+                              ? 'border-sky-400 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                              : 'border-slate-200/80 bg-white/60 text-slate-600 hover:border-slate-300 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300'
+                          }`}
+                        >
+                          <OptIcon className="h-4 w-4" />
+                          <span className="w-full truncate text-center">{opt.label.split(' /')[0]}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Optional Notes */}
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Short Note <span className="font-normal text-slate-400">(optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={notesInput}
+                    onChange={(e) => setNotesInput(e.target.value)}
+                    placeholder="e.g. Living Room, Work Laptop, Kids iPad"
+                    className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/12 dark:bg-white/[0.06] dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-200/70 pt-4 dark:border-white/10">
+                {hasExistingMeta ? (
+                  <button
+                    type="button"
+                    disabled={savingMeta}
+                    onClick={() => void handleClearMeta()}
+                    className="rounded-xl px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-400"
+                  >
+                    Clear All
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingClient(null)}
+                    className="rounded-xl px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingMeta}
+                    className="rounded-xl bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-500 disabled:opacity-60"
+                  >
+                    {savingMeta ? 'Saving...' : 'Save'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )
+      })()}
     </div>
   )
 }
