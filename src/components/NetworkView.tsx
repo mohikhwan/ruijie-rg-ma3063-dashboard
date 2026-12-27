@@ -997,7 +997,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       </section>
 
       {/* Compact Workspace Sub-Navigation Bar (3 Tabs) */}
-      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-3xl px-3.5 py-2.5 sm:px-4">
+      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 sm:px-4">
         <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
           <button
             type="button"
@@ -1707,6 +1707,32 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       </div>
                     </div>
 
+                    {/* Live WAN Throughput Mini-Chart (matches Overview card & balances LAN card height) */}
+                    {iface.id.toLowerCase() === 'wan' && (
+                      <div className="mt-3 border-t border-slate-200/70 pt-3 dark:border-white/10">
+                        <div className="mb-1.5 flex items-center justify-between text-[10.5px]">
+                          <span className="font-semibold text-slate-500 dark:text-slate-400">
+                            Live WAN Throughput
+                          </span>
+                          <div className="flex items-center gap-3 text-[10px]">
+                            <span className="flex items-center gap-1 font-medium text-sky-600 dark:text-sky-400">
+                              <span className="h-2 w-2 rounded-full bg-sky-500" />
+                              Download (Rx)
+                            </span>
+                            <span className="flex items-center gap-1 font-medium text-indigo-600 dark:text-indigo-400">
+                              <span className="h-2 w-2 rounded-full bg-indigo-500" />
+                              Upload (Tx)
+                            </span>
+                          </div>
+                        </div>
+                        <DualThroughputChart
+                          rxValues={history.map((h) => h.rxMbps)}
+                          txValues={history.map((h) => h.txMbps)}
+                          height={52}
+                        />
+                      </div>
+                    )}
+
                     {/* Bridge / Physical Port Members (like LuCI br-lan port icons) */}
                     {members.length > 0 && (
                       <div className="mt-3 border-t border-slate-200/70 pt-3 dark:border-white/10">
@@ -1754,13 +1780,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Connected Clients &amp; WiFi / LAN Topology
+              Connected Clients
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {activeCount} active / {clients.length} total devices on{' '}
-              <span className="font-mono-tabular">
-                {snapshot.interfaces.find((i) => i.id === 'lan')?.ipv4 || snapshot.system.routerIp}
-              </span>
+              {activeCount} active / {clients.length} total devices
             </p>
           </div>
 
@@ -2024,7 +2047,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     key={`${client.ip}-${client.mac}`}
                     className="group transition-colors hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
                   >
-                    <td className="rounded-l-2xl py-3 pr-4 pl-3.5">
+                    <td className="py-3 pr-4 pl-3.5">
                       <div className="flex items-center gap-2.5">
                         <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900/[0.04] text-slate-600 dark:bg-white/[0.07] dark:text-slate-300">
                           <Icon className="h-4 w-4" />
@@ -2210,7 +2233,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         {client.active ? 'Online' : 'Idle'}
                       </span>
                     </td>
-                    <td className="rounded-r-2xl py-3 pr-3.5 text-right">
+                    <td className="py-3 pr-3.5 text-right">
                       {hasRowActions ? (
                         <button
                           type="button"
