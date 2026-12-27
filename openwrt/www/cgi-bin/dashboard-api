@@ -1292,6 +1292,7 @@ if action == "get_alerts" then
 	local cfg = read_json(ALERTS_FILE) or {
 		enabled = false,
 		provider = "telegram",
+		parseMode = "html",
 		telegramBotToken = "",
 		telegramChatId = "",
 		telegramThreadId = "",
@@ -1306,6 +1307,7 @@ if action == "get_alerts" then
 		notifyNewDevice = true,
 		notifyIspDegraded = true,
 	}
+	if cfg.parseMode == nil then cfg.parseMode = "html" end
 	if cfg.notifyNewDevice == nil then cfg.notifyNewDevice = true end
 	if cfg.notifyIspDegraded == nil then cfg.notifyIspDegraded = true end
 	if cfg.packetLossThreshold == nil then cfg.packetLossThreshold = 20 end
@@ -1342,7 +1344,26 @@ if action == "save_alerts" then
 end
 
 if action == "test_alert" then
-	local out = run_cmd(ALERT_MONITOR_BIN .. " --test 2>&1")
+	local tpl_key = q.templateKey
+	if (not tpl_key or tpl_key == "") and method == "POST" then
+		local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+		if len > 0 then
+			local body = io.stdin:read(len) or ""
+			local b_ok, parsed_body = pcall(cjson.decode, body)
+			if b_ok and type(parsed_body) == "table" and type(parsed_body.templateKey) == "string" then
+				tpl_key = parsed_body.templateKey
+			end
+		end
+	end
+	local cmd = ALERT_MONITOR_BIN .. " --test"
+	if tpl_key and tpl_key ~= "" then
+		if not tpl_key:match("^[%w_]+$") then
+			send_json({ ok = false, message = "Invalid templateKey" }, "400 Bad Request")
+			os.exit(0)
+		end
+		cmd = cmd .. " " .. tpl_key
+	end
+	local out = run_cmd(cmd .. " 2>&1")
 	local ok, parsed = pcall(cjson.decode, out)
 	if ok and type(parsed) == "table" then
 		send_json(parsed, parsed.ok and "200 OK" or "400 Bad Request")

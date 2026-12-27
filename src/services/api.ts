@@ -1,10 +1,12 @@
 import type {
   AlertConfig,
+  AlertTemplateKey,
   ArmMiniServer,
   DashboardSettings,
   DashboardSnapshot,
   IpCamera,
 } from '../types/dashboard'
+import { buildDefaultTemplates, hydrateAlertTemplates } from '../utils/alertTemplates'
 import {
   DEFAULT_SETTINGS,
   INITIAL_CAMERAS,
@@ -425,6 +427,7 @@ export async function importDashboardBackup(
 export const DEFAULT_ALERT_CONFIG: AlertConfig = {
   enabled: false,
   provider: 'telegram',
+  parseMode: 'html',
   telegramBotToken: '',
   telegramChatId: '',
   telegramThreadId: '',
@@ -438,6 +441,7 @@ export const DEFAULT_ALERT_CONFIG: AlertConfig = {
   notifyWanDown: true,
   notifyNewDevice: true,
   notifyIspDegraded: true,
+  templates: buildDefaultTemplates(),
 }
 
 export async function fetchAlertConfig(settings: DashboardSettings): Promise<AlertConfig> {
@@ -450,7 +454,13 @@ export async function fetchAlertConfig(settings: DashboardSettings): Promise<Ale
     )
     if (!res.ok) return DEFAULT_ALERT_CONFIG
     const data = (await res.json()) as Partial<AlertConfig>
-    return { ...DEFAULT_ALERT_CONFIG, ...data }
+    const merged: AlertConfig = {
+      ...DEFAULT_ALERT_CONFIG,
+      ...data,
+      parseMode: data.parseMode === 'plain' ? 'plain' : 'html',
+    }
+    merged.templates = hydrateAlertTemplates(merged)
+    return merged
   } catch {
     return DEFAULT_ALERT_CONFIG
   }
@@ -478,11 +488,23 @@ export async function saveAlertConfig(
 }
 
 export async function sendTestAlert(
-  settings: DashboardSettings
+  settings: DashboardSettings,
+  templateKey?: AlertTemplateKey
 ): Promise<{ ok: boolean; message: string }> {
   const base = getApiBase(settings)
   try {
-    const res = await fetchWithTimeout(`${base}?action=test_alert`, { method: 'POST' }, 12000)
+    const url = templateKey
+      ? `${base}?action=test_alert&templateKey=${encodeURIComponent(templateKey)}`
+      : `${base}?action=test_alert`
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: templateKey ? { 'Content-Type': 'application/json' } : undefined,
+        body: templateKey ? JSON.stringify({ templateKey }) : undefined,
+      },
+      12000
+    )
     const data = (await res.json()) as { ok?: boolean; message?: string }
     return { ok: Boolean(data.ok), message: data.message || `HTTP ${res.status}` }
   } catch (err) {
