@@ -27,6 +27,9 @@ local CFG = {
 	SPEEDTEST_CANCEL_FILE = "/tmp/dashboard-speedtest.cancel",
 	SPEEDTEST_HISTORY_FILE = "/etc/dashboard/speedtest-history.json",
 	SCHEDULE_RUNNER_BIN = "/usr/sbin/dashboard-schedule-runner",
+	UPDATER_BIN = "/usr/sbin/dashboard-updater",
+	UPDATE_STATE_FILE = "/tmp/dashboard-update-state.json",
+	UPDATE_LOCK_FILE = "/tmp/dashboard-update.lock",
 	CRONTAB_FILE = "/etc/crontabs/root",
 	ISP_CACHE_FILE = "/tmp/dashboard-isp.json",
 	ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json",
@@ -2968,6 +2971,103 @@ if action == "cancel_speedtest" then
 	st.error = ""
 	write_file(CFG.SPEEDTEST_STATE_FILE, cjson.encode(st))
 	send_json({ ok = true, status = "cancelled" })
+	os.exit(0)
+end
+
+if action == "check_update" then
+	if not read_file(CFG.UPDATER_BIN) then
+		send_json({
+			ok = false,
+			error = "Dashboard updater (" .. CFG.UPDATER_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local force_flag = (q.force == "1") and " --force" or ""
+	local cur_arg = ""
+	if type(q.current) == "string" and q.current:match("^[vV]?%d+%.%d+%.?%d*$") then
+		cur_arg = " " .. shell_quote(q.current)
+	end
+	local out = run_cmd("lua " .. shell_quote(CFG.UPDATER_BIN) .. " check" .. force_flag .. cur_arg .. " </dev/null 2>/dev/null")
+	local ok_u, parsed_u = pcall(cjson.decode, out)
+	if ok_u and type(parsed_u) == "table" then
+		send_json(parsed_u)
+	else
+		send_json({ ok = false, error = "Failed to check latest GitHub release" }, "500 Internal Server Error")
+	end
+	os.exit(0)
+end
+
+if action == "start_update" then
+	if not read_file(CFG.UPDATER_BIN) then
+		send_json({
+			ok = false,
+			error = "Dashboard updater (" .. CFG.UPDATER_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh first.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local lock_pid = tonumber(trim(read_file(CFG.UPDATE_LOCK_FILE) or ""))
+	if lock_pid and lock_pid > 1 then
+		local lf = io.open("/proc/" .. tostring(lock_pid) .. "/stat", "r")
+		if lf then
+			lf:close()
+			send_json({ ok = false, status = "running", error = "A dashboard upgrade is already in progress" }, "409 Conflict")
+			os.exit(0)
+		end
+		os.remove(CFG.UPDATE_LOCK_FILE)
+	end
+	local cur_arg = ""
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if len > 0 then
+		local body = io.stdin:read(len) or ""
+		local ok_b, parsed_b = pcall(cjson.decode, body)
+		if ok_b and type(parsed_b) == "table" and type(parsed_b.currentVersion) == "string" and parsed_b.currentVersion:match("^[vV]?%d+%.%d+%.?%d*$") then
+			cur_arg = " " .. shell_quote(parsed_b.currentVersion)
+		end
+	end
+	write_file(CFG.UPDATE_STATE_FILE, cjson.encode({
+		status = "running",
+		phase = "checking",
+		targetVersion = "",
+		message = "Starting OTA upgrade from GitHub Releases...",
+		error = "",
+		startedAt = os.time(),
+		elapsedSec = 0,
+	}))
+	os.execute("(lua " .. shell_quote(CFG.UPDATER_BIN) .. " upgrade" .. cur_arg .. " </dev/null >/dev/null 2>&1) &")
+	send_json({ ok = true, status = "running", phase = "checking" })
+	os.exit(0)
+end
+
+if action == "update_status" then
+	local st = read_json(CFG.UPDATE_STATE_FILE) or {
+		status = "idle",
+		phase = "idle",
+		message = "",
+		error = "",
+		elapsedSec = 0,
+	}
+	if st.status == "running" then
+		local lock_pid = tonumber(trim(read_file(CFG.UPDATE_LOCK_FILE) or ""))
+		local alive = false
+		if lock_pid and lock_pid > 1 then
+			local lf = io.open("/proc/" .. tostring(lock_pid) .. "/stat", "r")
+			if lf then
+				lf:close()
+				alive = true
+			end
+		end
+		local started = tonumber(st.startedAt) or os.time()
+		local elapsed = math.max(0, os.time() - started)
+		st.elapsedSec = elapsed
+		if not alive and elapsed > 4 then
+			st.status = "error"
+			st.phase = "error"
+			st.error = "Dashboard updater process stopped unexpectedly"
+			st.message = st.error
+			write_file(CFG.UPDATE_STATE_FILE, cjson.encode(st))
+		end
+	end
+	send_json(st)
 	os.exit(0)
 end
 

@@ -4,6 +4,8 @@ import type {
   ClientBlockMode,
   DashboardSettings,
   DashboardSnapshot,
+  DashboardUpdateInfo,
+  DashboardUpdateJobState,
   DeviceIconKind,
   DhcpAclMode,
   IpCamera,
@@ -1179,6 +1181,225 @@ export async function setRouterLedState(
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+const GITHUB_LATEST_RELEASE_API =
+  'https://api.github.com/repos/mohikhwan/ruijie-rg-ma3063-dashboard/releases/latest'
+const UPDATE_CHECK_SESSION_KEY = 'ruijie_dashboard_update_check_v1'
+const UPDATE_CHECK_TTL_MS = 60 * 60 * 1000 // 1 hour browser session cache
+
+export const CURRENT_APP_VERSION =
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0'
+export const CURRENT_GIT_SHA = typeof __GIT_SHA__ !== 'undefined' ? __GIT_SHA__ : ''
+
+export function normalizeSemver(version?: string): string {
+  if (!version) return '0.0.0'
+  const clean = version.trim().replace(/^v/i, '')
+  const match = clean.match(/^(\d+)\.(\d+)(?:\.(\d+))?/)
+  if (!match) return '0.0.0'
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3] || 0)}`
+}
+
+export function isNewerSemver(latest?: string, current?: string): boolean {
+  const [l1, l2, l3] = normalizeSemver(latest).split('.').map(Number)
+  const [c1, c2, c3] = normalizeSemver(current).split('.').map(Number)
+  if (l1 !== c1) return l1 > c1
+  if (l2 !== c2) return l2 > c2
+  return l3 > c3
+}
+
+async function fetchLatestReleaseDirect(
+  currentVersion: string,
+  force: boolean
+): Promise<DashboardUpdateInfo | null> {
+  if (!force && typeof sessionStorage !== 'undefined') {
+    try {
+      const raw = sessionStorage.getItem(UPDATE_CHECK_SESSION_KEY)
+      if (raw) {
+        const cached = JSON.parse(raw) as { savedAt: number; info: DashboardUpdateInfo }
+        if (Date.now() - cached.savedAt < UPDATE_CHECK_TTL_MS && cached.info?.latestVersion) {
+          return {
+            ...cached.info,
+            currentVersion: normalizeSemver(currentVersion),
+            updateAvailable: isNewerSemver(cached.info.latestVersion, currentVersion),
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      GITHUB_LATEST_RELEASE_API,
+      { headers: { Accept: 'application/vnd.github+json' } },
+      8000
+    )
+    if (!res.ok) return null
+    const rel = (await res.json()) as {
+      tag_name?: string
+      name?: string
+      published_at?: string
+      html_url?: string
+      body?: string
+      assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>
+    }
+    if (!rel.tag_name) return null
+    const latestVersion = normalizeSemver(rel.tag_name)
+    const curNorm = normalizeSemver(currentVersion)
+    const openwrtAsset = (rel.assets || []).find((a) =>
+      typeof a.name === 'string' && a.name.endsWith('-openwrt.tar.gz')
+    )
+    const info: DashboardUpdateInfo = {
+      currentVersion: curNorm,
+      latestVersion,
+      latestTag: rel.tag_name,
+      releaseName: rel.name || rel.tag_name,
+      publishedAt: rel.published_at || '',
+      releaseUrl:
+        rel.html_url ||
+        `https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard/releases/tag/${rel.tag_name}`,
+      releaseNotes: typeof rel.body === 'string' ? rel.body.slice(0, 2400) : '',
+      assetName: openwrtAsset?.name,
+      assetUrl: openwrtAsset?.browser_download_url,
+      assetSize: openwrtAsset?.size,
+      updateAvailable: isNewerSemver(latestVersion, curNorm),
+      checkedAt: new Date().toLocaleTimeString(),
+      source: 'github-direct',
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      try {
+        sessionStorage.setItem(
+          UPDATE_CHECK_SESSION_KEY,
+          JSON.stringify({ savedAt: Date.now(), info })
+        )
+      } catch {
+        // Ignore quota errors
+      }
+    }
+    return info
+  } catch {
+    return null
+  }
+}
+
+export async function checkDashboardUpdate(
+  settings: DashboardSettings,
+  force = false
+): Promise<DashboardUpdateInfo> {
+  const curNorm = normalizeSemver(CURRENT_APP_VERSION)
+  const base = getApiBase(settings)
+  try {
+    const qs = new URLSearchParams({
+      action: 'check_update',
+      current: curNorm,
+      ...(force ? { force: '1' } : {}),
+    })
+    const res = await fetchWithTimeout(
+      `${base}?${qs.toString()}`,
+      { headers: { Accept: 'application/json' } },
+      12000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (!parseError && res.ok && !isOutdatedActionFallback(res, data) && data.latestVersion) {
+      const latestVersion = normalizeSemver(String(data.latestVersion))
+      // Always compare against the active running frontend build version so stale browser/router builds are flagged accurately
+      const effectiveCurrent = curNorm
+      return {
+        currentVersion: effectiveCurrent,
+        latestVersion,
+        latestTag: String(data.latestTag || `v${latestVersion}`),
+        releaseName: String(data.releaseName || data.latestTag || `v${latestVersion}`),
+        publishedAt: String(data.publishedAt || ''),
+        releaseUrl: String(
+          data.releaseUrl ||
+            `https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard/releases/tag/v${latestVersion}`
+        ),
+        releaseNotes: typeof data.releaseNotes === 'string' ? data.releaseNotes : '',
+        assetName: typeof data.assetName === 'string' ? data.assetName : undefined,
+        assetUrl: typeof data.assetUrl === 'string' ? data.assetUrl : undefined,
+        assetSize: typeof data.assetSize === 'number' ? data.assetSize : undefined,
+        updateAvailable: isNewerSemver(latestVersion, effectiveCurrent),
+        checkedAt: typeof data.checkedAt === 'string' ? data.checkedAt : '',
+        source: 'router',
+      }
+    }
+  } catch {
+    // Fall back to direct GitHub check from browser
+  }
+
+  const direct = await fetchLatestReleaseDirect(curNorm, force)
+  if (direct) return direct
+
+  return {
+    currentVersion: curNorm,
+    latestVersion: '',
+    latestTag: '',
+    releaseName: '',
+    publishedAt: '',
+    releaseUrl: 'https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard/releases',
+    updateAvailable: false,
+    error: 'Unable to check GitHub Releases (router & browser offline or rate-limited).',
+  }
+}
+
+export async function startDashboardUpdate(
+  settings: DashboardSettings
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=start_update`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ currentVersion: normalizeSemver(CURRENT_APP_VERSION) }),
+      },
+      8000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Unable to start dashboard upgrade (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function fetchDashboardUpdateStatus(
+  settings: DashboardSettings
+): Promise<DashboardUpdateJobState> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=update_status`,
+      { headers: { Accept: 'application/json' } },
+      5000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError || !res.ok || isOutdatedActionFallback(res, data)) {
+      return { status: 'idle', phase: 'idle' }
+    }
+    return {
+      status: (data.status as DashboardUpdateJobState['status']) || 'idle',
+      phase: (data.phase as DashboardUpdateJobState['phase']) || 'idle',
+      targetVersion: typeof data.targetVersion === 'string' ? data.targetVersion : undefined,
+      message: typeof data.message === 'string' ? data.message : undefined,
+      error: typeof data.error === 'string' ? data.error : undefined,
+      startedAt: typeof data.startedAt === 'number' ? data.startedAt : undefined,
+      elapsedSec: typeof data.elapsedSec === 'number' ? data.elapsedSec : undefined,
+      finishedAt: typeof data.finishedAt === 'string' ? data.finishedAt : undefined,
+    }
+  } catch {
+    return { status: 'idle', phase: 'idle' }
   }
 }
 

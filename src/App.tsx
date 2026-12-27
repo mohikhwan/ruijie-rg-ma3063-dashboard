@@ -4,6 +4,7 @@ import type {
   ClientBlockMode,
   DashboardSettings,
   DashboardSnapshot,
+  DashboardUpdateInfo,
   DhcpAclMode,
   DhcpClient,
   IpCamera,
@@ -15,6 +16,7 @@ import {
   addDhcpBlacklist,
   bindStaticDhcpLease,
   checkAuthStatus,
+  checkDashboardUpdate,
   exportDashboardBackup,
   fetchDashboardSnapshot,
   importDashboardBackup,
@@ -145,6 +147,18 @@ export const App: React.FC = () => {
   settingsRef.current = settings
   const serverMutationVersionRef = useRef(0)
   const cameraMutationVersionRef = useRef(0)
+  const [updateInfo, setUpdateInfo] = useState<DashboardUpdateInfo | null>(null)
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return
+    let active = true
+    void checkDashboardUpdate(settingsRef.current, false).then((info) => {
+      if (active) setUpdateInfo(info)
+    })
+    return () => {
+      active = false
+    }
+  }, [authState])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -784,6 +798,8 @@ export const App: React.FC = () => {
         routerUrl={effectiveRouterUrl}
         username={authUser}
         onLogout={() => void handleLogout()}
+        updateInfo={updateInfo}
+        onOpenSystemUpdate={() => setSection('system')}
       />
 
       <main
@@ -939,6 +955,8 @@ export const App: React.FC = () => {
                 onRebootRouter={handleRebootRouter}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
+                updateInfo={updateInfo}
+                onUpdateInfoChange={setUpdateInfo}
               />
             )}
 

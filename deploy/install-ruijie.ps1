@@ -64,6 +64,7 @@ try {
     Copy-Item -Path "openwrt\usr\sbin\dashboard-client-control" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-client-control") -Force
     Copy-Item -Path "openwrt\usr\sbin\dashboard-speedtest" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-speedtest") -Force
     Copy-Item -Path "openwrt\usr\sbin\dashboard-schedule-runner" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-schedule-runner") -Force
+    Copy-Item -Path "openwrt\usr\sbin\dashboard-updater" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-updater") -Force
     Copy-Item -Path "openwrt\etc\init.d\dashboard-client-control" -Destination (Join-Path $TmpStage "etc\init.d\dashboard-client-control") -Force
     Copy-Item -Path "openwrt\etc\init.d\dashboard-schedules" -Destination (Join-Path $TmpStage "etc\init.d\dashboard-schedules") -Force
     Copy-Item -Path "openwrt\etc\firewall.dashboard-clients" -Destination (Join-Path $TmpStage "etc\firewall.dashboard-clients") -Force
@@ -110,6 +111,7 @@ install_file "$STAGE/usr/sbin/dashboard-alert-monitor" /usr/sbin/dashboard-alert
 install_file "$STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-client-control 755
 install_file "$STAGE/usr/sbin/dashboard-speedtest" /usr/sbin/dashboard-speedtest 755
 install_file "$STAGE/usr/sbin/dashboard-schedule-runner" /usr/sbin/dashboard-schedule-runner 755
+install_file "$STAGE/usr/sbin/dashboard-updater" /usr/sbin/dashboard-updater 755
 install_file "$STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
 install_file "$STAGE/etc/init.d/dashboard-schedules" /etc/init.d/dashboard-schedules 755
 install_file "$STAGE/etc/firewall.dashboard-clients" /etc/firewall.dashboard-clients 755

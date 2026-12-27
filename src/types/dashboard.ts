@@ -415,6 +415,44 @@ export interface RouterSchedulesResponse {
   ledCount: number
 }
 
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'done'
+  | 'error'
+
+export interface DashboardUpdateInfo {
+  currentVersion: string
+  latestVersion: string
+  latestTag: string
+  releaseName: string
+  publishedAt: string
+  releaseUrl: string
+  releaseNotes?: string
+  assetName?: string
+  assetUrl?: string
+  assetSize?: number
+  updateAvailable: boolean
+  checkedAt?: string
+  source?: 'router' | 'github-direct'
+  error?: string
+}
+
+export interface DashboardUpdateJobState {
+  status: 'idle' | 'running' | 'done' | 'error'
+  phase: UpdatePhase
+  targetVersion?: string
+  message?: string
+  error?: string
+  startedAt?: number
+  elapsedSec?: number
+  finishedAt?: string
+}
+
 export interface DashboardSettings {
   routerUrl: string
   pollIntervalMs: number
