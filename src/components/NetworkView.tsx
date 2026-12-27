@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   Globe,
+  MoreHorizontal,
   Network,
   Pencil,
   Pin,
@@ -113,6 +114,82 @@ interface ManualAclModalState {
   note: string
 }
 
+interface ActionMenuState {
+  client: DhcpClient
+  top: number
+  right: number
+  openUpward: boolean
+}
+
+function getConnectionBadge(client: DhcpClient): {
+  kind: 'wifi' | 'lan' | 'other'
+  label: string
+  subTag?: string
+  className: string
+} {
+  if (client.connectionType === 'wifi') {
+    const band = (client.band || '').toLowerCase()
+    if (band.includes('5')) {
+      return {
+        kind: 'wifi',
+        label: `WiFi ${client.band}`,
+        className:
+          'bg-sky-500/15 text-sky-700 ring-1 ring-inset ring-sky-500/20 dark:bg-sky-500/15 dark:text-sky-300',
+      }
+    }
+    if (band.includes('2.4')) {
+      return {
+        kind: 'wifi',
+        label: `WiFi ${client.band}`,
+        className:
+          'bg-amber-500/15 text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-500/15 dark:text-amber-300',
+      }
+    }
+    return {
+      kind: 'wifi',
+      label: client.band ? `WiFi ${client.band}` : 'WiFi',
+      className:
+        'bg-cyan-500/15 text-cyan-700 ring-1 ring-inset ring-cyan-500/20 dark:bg-cyan-500/15 dark:text-cyan-300',
+    }
+  }
+
+  if (client.connectionType === 'lan') {
+    const baseLabel = `LAN${client.port ? ` Port ${client.port}` : ''}`
+    const speed = client.linkSpeedMbps ?? 0
+    if (speed >= 1000) {
+      return {
+        kind: 'lan',
+        label: baseLabel,
+        subTag: 'GbE',
+        className:
+          'bg-emerald-500/15 text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-300',
+      }
+    }
+    if (speed > 0) {
+      return {
+        kind: 'lan',
+        label: baseLabel,
+        subTag: 'FE',
+        className:
+          'bg-violet-500/15 text-violet-700 ring-1 ring-inset ring-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300',
+      }
+    }
+    return {
+      kind: 'lan',
+      label: baseLabel,
+      className:
+        'bg-slate-500/12 text-slate-600 ring-1 ring-inset ring-slate-500/15 dark:bg-white/10 dark:text-slate-300',
+    }
+  }
+
+  return {
+    kind: 'other',
+    label: client.interface,
+    className:
+      'bg-slate-500/12 text-slate-600 ring-1 ring-inset ring-slate-500/15 dark:bg-white/10 dark:text-slate-300',
+  }
+}
+
 function rssiTone(rssi?: number): string {
   if (rssi === undefined) return 'text-slate-400'
   if (rssi >= -60) return 'text-emerald-600 dark:text-emerald-400'
@@ -152,6 +229,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [aclBusy, setAclBusy] = useState(false)
   const [leaseError, setLeaseError] = useState<string | null>(null)
   const [aclError, setAclError] = useState<string | null>(null)
+  const [actionMenu, setActionMenu] = useState<ActionMenuState | null>(null)
   const { interfaces, clients } = snapshot
   const staticLeases: StaticDhcpLease[] = snapshot.staticLeases ?? []
   const dhcpAcl = snapshot.dhcpAccessControl ?? {
@@ -189,6 +267,39 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [editingClient])
+
+  useEffect(() => {
+    if (!actionMenu) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionMenu(null)
+    }
+    const onDismiss = () => setActionMenu(null)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', onDismiss)
+    window.addEventListener('scroll', onDismiss, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', onDismiss)
+      window.removeEventListener('scroll', onDismiss, true)
+    }
+  }, [actionMenu])
+
+  const openActionMenu = (e: React.MouseEvent<HTMLButtonElement>, client: DhcpClient) => {
+    e.stopPropagation()
+    if (actionMenu && actionMenu.client.mac.toUpperCase() === client.mac.toUpperCase()) {
+      setActionMenu(null)
+      return
+    }
+    const rect = e.currentTarget.getBoundingClientRect()
+    const spaceBelow = window.innerHeight - rect.bottom
+    const openUpward = spaceBelow < 320 && rect.top > 260
+    setActionMenu({
+      client,
+      top: openUpward ? rect.top - 6 : rect.bottom + 6,
+      right: Math.max(12, window.innerWidth - rect.right),
+      openUpward,
+    })
+  }
 
   const handleSubmitMeta = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -949,13 +1060,14 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 <th className="pb-3 font-semibold">Signal / Link</th>
                 <th className="pb-3 font-semibold">Uptime</th>
                 <th className="pb-3 font-semibold">Lease</th>
-                <th className="pb-3 text-right font-semibold">Status</th>
+                <th className="pb-3 font-semibold">Status</th>
+                <th className="pb-3 text-right font-semibold">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.06]">
               {filteredClients.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-xs text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-xs text-slate-400">
                     No active or leased clients match the current filter.
                   </td>
                 </tr>
@@ -965,6 +1077,19 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 const displayName = getClientDisplayName(client)
                 const hasAlias = Boolean(client.alias && client.alias.trim() !== '' && client.alias.trim() !== client.hostname)
                 const isWifi = client.connectionType === 'wifi'
+                const connBadge = getConnectionBadge(client)
+                const isMenuOpen =
+                  actionMenu !== null &&
+                  actionMenu.client.mac.toUpperCase() === client.mac.toUpperCase()
+                const hasRowActions = Boolean(
+                  onSaveDeviceMeta ||
+                    onBindStaticLease ||
+                    onUnbindStaticLease ||
+                    onAddDhcpBlacklist ||
+                    onRemoveDhcpBlacklist ||
+                    onTrustDevice ||
+                    onUntrustDevice
+                )
                 return (
                   <tr
                     key={`${client.ip}-${client.mac}`}
@@ -985,6 +1110,17 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                             <span className="max-w-[175px] truncate font-semibold text-slate-800 dark:text-slate-100">
                               {displayName}
                             </span>
+                            {onSaveDeviceMeta && (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(client)}
+                                title="Rename device & set icon"
+                                aria-label={`Rename ${displayName}`}
+                                className="rounded-md p-0.5 text-slate-400 opacity-70 transition-all hover:bg-slate-900/5 hover:text-sky-600 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 dark:hover:bg-white/10 dark:hover:text-sky-400"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
                             {client.isCurrentAdmin && (
                               <span className="inline-flex shrink-0 items-center rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
                                 This Device
@@ -1020,23 +1156,32 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       <div className="text-[10.5px] text-slate-400">{client.mac}</div>
                     </td>
                     <td className="py-3 pr-4">
-                      {isWifi ? (
+                      {connBadge.kind === 'wifi' ? (
                         <div className="flex flex-col">
-                          <span className="inline-flex w-fit items-center gap-1 rounded-lg bg-sky-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 dark:text-sky-300">
+                          <span
+                            className={`inline-flex w-fit items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-semibold ${connBadge.className}`}
+                          >
                             <Wifi className="h-3 w-3" />
-                            WiFi {client.band || ''}
+                            {connBadge.label}
                           </span>
                           {client.ssid && (
                             <span className="mt-0.5 text-[10.5px] text-slate-400">{client.ssid}</span>
                           )}
                         </div>
-                      ) : client.connectionType === 'lan' ? (
-                        <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      ) : connBadge.kind === 'lan' ? (
+                        <span
+                          className={`inline-flex w-fit items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-semibold ${connBadge.className}`}
+                        >
                           <Cable className="h-3 w-3" />
-                          LAN{client.port ? ` Port ${client.port}` : ''}
+                          <span>{connBadge.label}</span>
+                          {connBadge.subTag && (
+                            <span className="font-mono-tabular rounded bg-black/5 px-1 py-[1px] text-[9.5px] font-bold tracking-tight dark:bg-white/10">
+                              {connBadge.subTag}
+                            </span>
+                          )}
                         </span>
                       ) : (
-                        <span className="font-mono-tabular text-slate-500">{client.interface}</span>
+                        <span className="font-mono-tabular text-slate-500">{connBadge.label}</span>
                       )}
                     </td>
                     <td className="font-mono-tabular py-3 pr-4">
@@ -1052,7 +1197,13 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           ) : null}
                         </div>
                       ) : client.linkSpeedMbps ? (
-                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        <span
+                          className={`font-semibold ${
+                            client.linkSpeedMbps >= 1000
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-violet-700 dark:text-violet-300'
+                          }`}
+                        >
                           {client.linkSpeedMbps} Mbps
                         </span>
                       ) : (
@@ -1114,152 +1265,41 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="py-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        {onSaveDeviceMeta && (
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(client)}
-                            title="Rename device / choose icon"
-                            aria-label={`Edit alias and icon for ${displayName}`}
-                            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-900/5 hover:text-sky-600 dark:hover:bg-white/10 dark:hover:text-sky-400"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                        {isClientBlacklisted(client) ? (
-                          <>
-                            {onRemoveDhcpBlacklist && (
-                              <button
-                                type="button"
-                                disabled={aclBusy}
-                                onClick={() =>
-                                  void handleQuickRemoveBlacklist(client.mac, displayName)
-                                }
-                                title="Remove MAC from DHCP blacklist"
-                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300"
-                              >
-                                Unblacklist
-                              </button>
-                            )}
-                            {onBindStaticLease && (
-                              <button
-                                type="button"
-                                onClick={() => openPinForClient(client, true)}
-                                title="Remove from blacklist and whitelist with static IP"
-                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2 py-1 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
-                              >
-                                <Pin className="h-3 w-3" />
-                                Whitelist
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            {onBindStaticLease && (
-                              isClientStatic(client) ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => openPinForClient(client)}
-                                    title="Edit static DHCP IP/MAC binding"
-                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2 py-1 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
-                                  >
-                                    <Pin className="h-3 w-3" />
-                                    Edit IP
-                                  </button>
-                                  {onUnbindStaticLease && (
-                                    <button
-                                      type="button"
-                                      disabled={aclMode === 'whitelist' && Boolean(client.isCurrentAdmin)}
-                                      onClick={() => {
-                                        setLeaseError(null)
-                                        setUnpinModal({
-                                          mac: client.mac,
-                                          ip: client.staticLeaseIp || client.ip,
-                                          label: client.alias || client.staticLeaseName || client.hostname,
-                                        })
-                                      }}
-                                      title={
-                                        aclMode === 'whitelist' && client.isCurrentAdmin
-                                          ? 'Cannot remove this device while Whitelist mode is active'
-                                          : 'Unpin static DHCP lease'
-                                      }
-                                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:text-rose-400"
-                                    >
-                                      <PinOff className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => openPinForClient(client)}
-                                  title="Pin current IP as static DHCP lease (adds to DHCP whitelist)"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200/90 bg-white/80 px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-indigo-400/50 hover:text-indigo-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
-                                >
-                                  <Pin className="h-3 w-3" />
-                                  {aclMode === 'whitelist' ? 'Whitelist' : 'Pin IP'}
-                                </button>
-                              )
-                            )}
-                            {onAddDhcpBlacklist && (
-                              <button
-                                type="button"
-                                disabled={Boolean(client.isCurrentAdmin)}
-                                onClick={() => {
-                                  setAclError(null)
-                                  setBlacklistModal({
-                                    mac: client.mac,
-                                    name:
-                                      client.alias ||
-                                      client.staticLeaseName ||
-                                      (client.hostname !== client.ip ? client.hostname : ''),
-                                    note: client.notes || '',
-                                    hasStaticLease: isClientStatic(client),
-                                  })
-                                }}
-                                title={
-                                  client.isCurrentAdmin
-                                    ? 'Cannot blacklist current admin device'
-                                    : 'Blacklist MAC from DHCP'
-                                }
-                                className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:text-rose-400"
-                              >
-                                <Ban className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </>
-                        )}
-                        {client.trusted === false && onTrustDevice ? (
-                          <button
-                            type="button"
-                            onClick={() => void onTrustDevice(client)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-emerald-500"
-                          >
-                            <ShieldCheck className="h-3 w-3" />
-                            Trust
-                          </button>
-                        ) : client.trusted === true && onUntrustDevice ? (
-                          <button
-                            type="button"
-                            onClick={() => void onUntrustDevice(client.mac)}
-                            title="Trusted device (click to mark untrusted)"
-                            className="rounded-lg p-1 text-emerald-600 hover:bg-slate-900/5 dark:text-emerald-400 dark:hover:bg-white/10"
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                          </button>
-                        ) : null}
+                    <td className="py-3 pr-4">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${
+                          client.active
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-200/70 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                        }`}
+                      >
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                            client.active
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-slate-200/70 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            client.active ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                        />
+                        {client.active ? 'Online' : 'Idle'}
+                      </span>
+                    </td>
+                    <td className="py-3 text-right">
+                      {hasRowActions ? (
+                        <button
+                          type="button"
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                          aria-label={`Actions for ${displayName}`}
+                          onClick={(e) => openActionMenu(e, client)}
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
+                            isMenuOpen
+                              ? 'border-sky-400/60 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                              : 'border-slate-200/80 bg-white/75 text-slate-500 hover:border-slate-300 hover:bg-white hover:text-slate-800 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white'
                           }`}
                         >
-                          {client.active ? 'Online' : 'Idle'}
-                        </span>
-                      </div>
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      ) : (
+                        <span className="text-slate-300 dark:text-slate-600">—</span>
+                      )}
                     </td>
                   </tr>
                 )
@@ -1419,6 +1459,288 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
           )}
       </section>
+
+      {/* Floating Grouped Client Actions Menu (⋯) */}
+      {actionMenu && (() => {
+        const liveClient =
+          clients.find((c) => c.mac.toUpperCase() === actionMenu.client.mac.toUpperCase()) ??
+          actionMenu.client
+        const displayName = getClientDisplayName(liveClient)
+        const blacklisted = isClientBlacklisted(liveClient)
+        const isStatic = isClientStatic(liveClient)
+        const disableUnpinAdmin = aclMode === 'whitelist' && Boolean(liveClient.isCurrentAdmin)
+        const disableBlacklistAdmin = Boolean(liveClient.isCurrentAdmin)
+
+        return (
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setActionMenu(null)}
+          >
+            <div
+              role="menu"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                top: actionMenu.top,
+                right: actionMenu.right,
+                transform: actionMenu.openUpward ? 'translateY(-100%)' : undefined,
+              }}
+              className="glass-panel-strong fixed z-50 max-h-[calc(100vh-24px)] w-64 overflow-y-auto rounded-2xl border border-slate-200/80 bg-white/[0.97] p-1.5 shadow-2xl dark:border-white/12 dark:bg-slate-900/[0.97]"
+            >
+              {/* Menu Header */}
+              <div className="border-b border-slate-200/70 px-2.5 py-2 dark:border-white/10">
+                <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                  {displayName}
+                </div>
+                <div className="font-mono-tabular text-[10.5px] text-slate-400">
+                  {liveClient.ip} · {liveClient.mac}
+                </div>
+              </div>
+
+              {/* Group 1: Identity */}
+              {onSaveDeviceMeta && (
+                <div className="py-1">
+                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    Device Identity
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setActionMenu(null)
+                      openEditModal(liveClient)
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]"
+                  >
+                    <Pencil className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        Rename &amp; Set Icon
+                      </div>
+                      <div className="text-[10.5px] text-slate-400">
+                        Custom alias, category icon &amp; note
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {/* Group 2: DHCP Lease */}
+              {(onBindStaticLease || onUnbindStaticLease) && (
+                <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
+                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    DHCP Lease
+                  </div>
+                  {blacklisted ? (
+                    onBindStaticLease && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setActionMenu(null)
+                          openPinForClient(liveClient, true)
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-indigo-500/10"
+                      >
+                        <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                            Whitelist &amp; Pin Static IP
+                          </div>
+                          <div className="text-[10.5px] text-slate-400">
+                            Unblock and reserve a static IPv4
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  ) : isStatic ? (
+                    <>
+                      {onBindStaticLease && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setActionMenu(null)
+                            openPinForClient(liveClient)
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]"
+                        >
+                          <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              Edit Static IP
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              Change pinned IP or DHCP hostname
+                            </div>
+                          </div>
+                        </button>
+                      )}
+                      {onUnbindStaticLease && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={disableUnpinAdmin}
+                          onClick={() => {
+                            setActionMenu(null)
+                            setLeaseError(null)
+                            setUnpinModal({
+                              mac: liveClient.mac,
+                              ip: liveClient.staticLeaseIp || liveClient.ip,
+                              label: liveClient.alias || liveClient.staticLeaseName || liveClient.hostname,
+                            })
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <PinOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                              Unpin Static IP
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {disableUnpinAdmin
+                                ? 'Locked while Whitelist mode is active'
+                                : 'Release static IP reservation'}
+                            </div>
+                          </div>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    onBindStaticLease && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setActionMenu(null)
+                          openPinForClient(liveClient)
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]"
+                      >
+                        <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {aclMode === 'whitelist' ? 'Whitelist & Pin IP' : 'Pin Static IP'}
+                          </div>
+                          <div className="text-[10.5px] text-slate-400">
+                            Lock {liveClient.ip} in /etc/config/dhcp
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+
+              {/* Group 3: Access & Security */}
+              {(onTrustDevice || onUntrustDevice || onAddDhcpBlacklist || onRemoveDhcpBlacklist) && (
+                <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
+                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    Access &amp; Security
+                  </div>
+                  {liveClient.trusted === false && onTrustDevice ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionMenu(null)
+                        void onTrustDevice(liveClient)
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-emerald-500/10"
+                    >
+                      <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                          Mark as Trusted
+                        </div>
+                        <div className="text-[10.5px] text-slate-400">
+                          Approve new device &amp; clear alert badge
+                        </div>
+                      </div>
+                    </button>
+                  ) : liveClient.trusted === true && onUntrustDevice ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionMenu(null)
+                        void onUntrustDevice(liveClient.mac)
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-amber-500/10"
+                    >
+                      <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Mark as Untrusted
+                        </div>
+                        <div className="text-[10.5px] text-slate-400">
+                          Flag device as unverified / new
+                        </div>
+                      </div>
+                    </button>
+                  ) : null}
+
+                  {blacklisted
+                    ? onRemoveDhcpBlacklist && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={aclBusy}
+                          onClick={() => {
+                            setActionMenu(null)
+                            void handleQuickRemoveBlacklist(liveClient.mac, displayName)
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-emerald-500/10 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                              Remove from Blacklist
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              Allow DHCP lease requests again
+                            </div>
+                          </div>
+                        </button>
+                      )
+                    : onAddDhcpBlacklist && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={disableBlacklistAdmin}
+                          onClick={() => {
+                            setActionMenu(null)
+                            setAclError(null)
+                            setBlacklistModal({
+                              mac: liveClient.mac,
+                              name:
+                                liveClient.alias ||
+                                liveClient.staticLeaseName ||
+                                (liveClient.hostname !== liveClient.ip ? liveClient.hostname : ''),
+                              note: liveClient.notes || '',
+                              hasStaticLease: isStatic,
+                            })
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                              Blacklist from DHCP
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {disableBlacklistAdmin
+                                ? 'Protected (current admin device)'
+                                : 'Deny future DHCP IP leases'}
+                            </div>
+                          </div>
+                        </button>
+                      )}
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Pin / Edit Static DHCP Lease Modal */}
       {pinModal && (
