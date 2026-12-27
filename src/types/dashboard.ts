@@ -117,6 +117,13 @@ export interface SwitchPortInfo {
   duplex?: 'full' | 'half'
 }
 
+export interface StaticDhcpLease {
+  sectionId: string
+  mac: string
+  ip: string
+  name?: string
+}
+
 export interface DhcpClient {
   hostname: string
   ip: string
@@ -125,6 +132,9 @@ export interface DhcpClient {
   leaseExpires: string
   active: boolean
   trusted?: boolean
+  staticLease?: boolean
+  staticLeaseIp?: string
+  staticLeaseName?: string
   connectionType?: 'wifi' | 'lan'
   band?: string
   ssid?: string
@@ -252,6 +262,7 @@ export interface DashboardSnapshot {
   interfaces: NetworkInterface[]
   switchPorts?: SwitchPortInfo[]
   clients: DhcpClient[]
+  staticLeases?: StaticDhcpLease[]
   processes: ProcessItem[]
   logs: SystemLogEntry[]
   conntrack: {

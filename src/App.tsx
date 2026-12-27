@@ -10,6 +10,7 @@ import type {
   ThemeMode,
 } from './types/dashboard'
 import {
+  bindStaticDhcpLease,
   checkAuthStatus,
   exportDashboardBackup,
   fetchDashboardSnapshot,
@@ -29,6 +30,7 @@ import {
   saveSettings,
   trustAllClientDevices,
   trustClientDevice,
+  unbindStaticDhcpLease,
   untrustClientDevice,
 } from './services/api'
 import { generateFallbackSnapshot } from './services/mockData'
@@ -462,6 +464,49 @@ export const App: React.FC = () => {
     }
   }
 
+  const handleBindStaticLease = async (payload: {
+    mac: string
+    ip: string
+    name?: string
+    currentIp?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await bindStaticDhcpLease(settingsRef.current, {
+      mac: payload.mac,
+      ip: payload.ip,
+      name: payload.name,
+    })
+    if (res.ok) {
+      const label = payload.name || payload.mac
+      if (payload.currentIp && payload.currentIp !== payload.ip) {
+        showToast(
+          `Pinned ${label} to ${payload.ip}. Device will pick up the new IP on its next DHCP renewal or reconnect.`
+        )
+      } else {
+        showToast(`Static DHCP lease ${res.updated ? 'updated' : 'pinned'}: ${label} -> ${payload.ip}.`)
+      }
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to bind static DHCP lease.' }
+  }
+
+  const handleUnbindStaticLease = async (payload: {
+    mac?: string
+    sectionId?: string
+    label?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await unbindStaticDhcpLease(settingsRef.current, {
+      mac: payload.mac,
+      sectionId: payload.sectionId,
+    })
+    if (res.ok) {
+      showToast(`Removed static DHCP lease for ${payload.label || payload.mac || 'device'}.`)
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to remove static DHCP lease.' }
+  }
+
   const onlineServerCount = snapshot.servers.filter((s) => s.status !== 'offline').length
   const onlineCameraCount = snapshot.cameras.filter((c) => c.status === 'online').length
 
@@ -638,6 +683,8 @@ export const App: React.FC = () => {
                 onTrustDevice={handleTrustDevice}
                 onUntrustDevice={handleUntrustDevice}
                 onTrustAllDevices={handleTrustAllDevices}
+                onBindStaticLease={handleBindStaticLease}
+                onUnbindStaticLease={handleUnbindStaticLease}
               />
             )}
 

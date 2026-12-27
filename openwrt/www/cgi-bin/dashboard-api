@@ -71,7 +71,11 @@ local function run_cmd(cmd)
 	return trim(out)
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
+local function shell_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "staticLeases", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -679,7 +683,214 @@ local function load_known_devices(clients_for_seed)
 	return known
 end
 
-local function read_clients()
+local function is_valid_mac(raw_mac)
+	if type(raw_mac) ~= "string" then return false end
+	local cleaned = trim(raw_mac)
+	if cleaned:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then return true end
+	if cleaned:match("^%x%x%-%x%x%-%x%x%-%x%x%-%x%x%-%x%x$") then return true end
+	return false
+end
+
+local function ipv4_to_num(ip)
+	if type(ip) ~= "string" then return nil end
+	local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return nil end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if not a or a > 255 or b > 255 or c > 255 or d > 255 then return nil end
+	if ip ~= string.format("%d.%d.%d.%d", a, b, c, d) then return nil end
+	return ((a * 256 + b) * 256 + c) * 256 + d
+end
+
+local function netmask_to_prefix(mask_str)
+	local mask_num = ipv4_to_num(mask_str)
+	if not mask_num then return nil end
+	local host_size = 4294967296 - mask_num
+	local p = 32
+	local v = 1
+	while v < host_size and p > 0 do
+		v = v * 2
+		p = p - 1
+	end
+	if v == host_size then return p end
+	return nil
+end
+
+local function get_lan_subnet()
+	local lan_ip, prefix = nil, nil
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			local lan = conn:call("network.interface.lan", "status", {})
+			conn:close()
+			if type(lan) == "table" then
+				local ips = lan["ipv4-address"]
+				if type(ips) == "table" and #ips > 0 and ips[1].address then
+					lan_ip = tostring(ips[1].address)
+					prefix = tonumber(ips[1].mask)
+				end
+			end
+		end
+	end
+	if not lan_ip then
+		local uci_ip = trim(run_cmd("uci -q get network.lan.ipaddr 2>/dev/null"))
+		if ipv4_to_num(uci_ip) then lan_ip = uci_ip end
+	end
+	if not prefix then
+		local uci_mask = trim(run_cmd("uci -q get network.lan.netmask 2>/dev/null"))
+		prefix = netmask_to_prefix(uci_mask)
+	end
+	return lan_ip or "192.168.1.1", prefix or 24
+end
+
+local function validate_lan_client_ip(ip)
+	local ip_num = ipv4_to_num(ip)
+	if not ip_num then
+		return false, "Invalid IPv4 address format"
+	end
+	local lan_ip, prefix = get_lan_subnet()
+	local lan_num = ipv4_to_num(lan_ip)
+	if not lan_num or prefix < 8 or prefix > 30 then
+		return true, nil
+	end
+	local host_size = 2 ^ (32 - prefix)
+	local net_addr = math.floor(lan_num / host_size) * host_size
+	local bcast_addr = net_addr + host_size - 1
+	if ip_num < net_addr or ip_num > bcast_addr then
+		return false, string.format("IP %s is outside LAN subnet (%s/%d)", ip, lan_ip, prefix)
+	end
+	if ip_num == net_addr or ip_num == bcast_addr then
+		return false, "IP cannot be the network or broadcast address"
+	end
+	if ip_num == lan_num then
+		return false, string.format("IP %s is reserved by the router gateway", lan_ip)
+	end
+	return true, nil
+end
+
+local function sanitize_lease_name(raw_name)
+	if type(raw_name) ~= "string" then return "" end
+	local s = trim(raw_name)
+	s = s:gsub("[%c]", "")
+	s = s:gsub("[^%w%._%-]", "-")
+	s = s:gsub("%-+", "-")
+	s = s:gsub("^%-+", ""):gsub("%-+$", "")
+	if #s > 63 then s = s:sub(1, 63) end
+	return s
+end
+
+local function unquote_uci_value(val)
+	val = trim(val or "")
+	if val:sub(1, 1) == "'" and val:sub(-1) == "'" and #val >= 2 then
+		val = val:sub(2, -2):gsub("'\\''", "'")
+	elseif val:sub(1, 1) == '"' and val:sub(-1) == '"' and #val >= 2 then
+		val = val:sub(2, -2)
+	end
+	return val
+end
+
+local function read_static_leases()
+	local raw = run_cmd("uci -q show dhcp 2>/dev/null")
+	local hosts = {}
+	local order = {}
+	for line in raw:gmatch("[^\r\n]+") do
+		local sec = line:match("^dhcp%.([^%.=]+)=host$")
+		if sec then
+			if not hosts[sec] then
+				hosts[sec] = { sectionId = sec, mac = "", ip = "", name = "" }
+				order[#order + 1] = sec
+			end
+		else
+			local s, field, val = line:match("^dhcp%.([^%.=]+)%.([%w_]+)=(.*)$")
+			if s and hosts[s] then
+				if field == "mac" then
+					local unq = unquote_uci_value(val)
+					local first_mac = unq:match("(%x%x[:%-]%x%x[:%-]%x%x[:%-]%x%x[:%-]%x%x[:%-]%x%x)") or unq
+					hosts[s].mac = format_mac_colon(first_mac)
+				elseif field == "ip" then
+					hosts[s].ip = unquote_uci_value(val)
+				elseif field == "name" then
+					hosts[s].name = unquote_uci_value(val)
+				end
+			end
+		end
+	end
+
+	local leases = {}
+	local by_mac = {}
+	for _, sec in ipairs(order) do
+		local h = hosts[sec]
+		if h and h.mac ~= "" and h.ip ~= "" then
+			local entry = {
+				sectionId = h.sectionId,
+				mac = h.mac,
+				ip = h.ip,
+				name = h.name ~= "" and h.name or nil,
+			}
+			leases[#leases + 1] = entry
+			by_mac[normalize_mac_key(h.mac)] = entry
+		end
+	end
+	return leases, by_mac
+end
+
+local function upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
+	if not is_valid_mac(mac_raw) then
+		return false, "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)", 400
+	end
+	local mac = format_mac_colon(mac_raw)
+	local ip = trim(tostring(ip_raw or ""))
+	local valid_ip, ip_err = validate_lan_client_ip(ip)
+	if not valid_ip then
+		return false, ip_err, 400
+	end
+	local name = sanitize_lease_name(name_raw or "")
+	local leases, by_mac = read_static_leases()
+	local target_key = normalize_mac_key(mac)
+
+	for _, existing in ipairs(leases) do
+		if existing.ip == ip and normalize_mac_key(existing.mac) ~= target_key then
+			return false, string.format("IP %s is already bound to %s", ip, existing.mac), 409
+		end
+	end
+
+	local existing = by_mac[target_key]
+	local sec = nil
+	local updated = false
+	if existing and existing.sectionId and existing.sectionId:match("^[%w_@%[%]%-]+$") then
+		sec = existing.sectionId
+		updated = true
+	else
+		local added = trim(run_cmd("uci add dhcp host 2>/dev/null"))
+		if not added:match("^[%w_@%[%]%-]+$") then
+			return false, "Failed to create UCI dhcp host entry", 500
+		end
+		sec = added
+	end
+
+	os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".mac=" .. mac) .. " >/dev/null 2>&1")
+	os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".ip=" .. ip) .. " >/dev/null 2>&1")
+	if name ~= "" then
+		os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".name=" .. name) .. " >/dev/null 2>&1")
+	else
+		os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".name") .. " >/dev/null 2>&1")
+	end
+
+	if not skip_reload then
+		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq reload >/dev/null 2>&1 && sync")
+	end
+	return true, {
+		sectionId = sec,
+		mac = mac,
+		ip = ip,
+		name = name ~= "" and name or nil,
+		updated = updated,
+	}, 200
+end
+
+local function read_clients(static_by_mac)
+	if not static_by_mac then
+		_, static_by_mac = read_static_leases()
+	end
 	local raw = read_file("/tmp/dhcp.leases") or ""
 	local by_mac = {}
 	local order = {}
@@ -778,6 +989,17 @@ local function read_clients()
 	local known = load_known_devices(clients)
 	for _, c in ipairs(clients) do
 		c.trusted = (known[c.mac] ~= nil)
+		local sl = static_by_mac[normalize_mac_key(c.mac)]
+		if sl then
+			c.staticLease = true
+			c.staticLeaseIp = sl.ip
+			c.staticLeaseName = sl.name
+			if sl.ip == c.ip then
+				c.leaseExpires = "Static Lease"
+			end
+		else
+			c.staticLease = false
+		end
 	end
 	table.sort(clients, function(a, b)
 		if a.trusted ~= b.trusted then return not a.trusted end
@@ -1180,6 +1402,7 @@ if action == "export_backup" then
 	local cameras = read_json(CAMERAS_FILE) or {}
 	local alerts = read_json(ALERTS_FILE)
 	local known_devices = read_json(KNOWN_DEVICES_FILE)
+	local static_leases = read_static_leases()
 	send_json({
 		version = 1,
 		router = "Ruijie RG-MA3063",
@@ -1188,6 +1411,7 @@ if action == "export_backup" then
 		cameras = cameras,
 		alerts = alerts,
 		knownDevices = known_devices,
+		staticLeases = static_leases,
 	})
 	os.exit(0)
 end
@@ -1218,9 +1442,70 @@ if action == "import_backup" then
 		write_file(KNOWN_DEVICES_FILE, cjson.encode(parsed.knownDevices))
 		restored[#restored + 1] = "knownDevices"
 	end
+	if type(parsed.staticLeases) == "table" and #parsed.staticLeases > 0 then
+		local any_lease = false
+		for _, lease in ipairs(parsed.staticLeases) do
+			if type(lease) == "table" and lease.mac and lease.ip then
+				local l_ok = upsert_static_lease(lease.mac, lease.ip, lease.name, true)
+				if l_ok then any_lease = true end
+			end
+		end
+		if any_lease then
+			os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq reload >/dev/null 2>&1")
+			restored[#restored + 1] = "staticLeases"
+		end
+	end
 	os.remove(PROBE_CACHE_FILE)
 	os.execute("sync")
 	send_json({ ok = true, restored = restored })
+	os.exit(0)
+end
+
+if action == "bind_static_lease" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local u_ok, res_or_err, code = upsert_static_lease(payload.mac, payload.ip, payload.name, false)
+	if not u_ok then
+		local status = code == 409 and "409 Conflict" or (code == 500 and "500 Internal Server Error" or "400 Bad Request")
+		send_json({ ok = false, error = res_or_err }, status)
+		os.exit(0)
+	end
+	send_json({ ok = true, lease = res_or_err, updated = res_or_err.updated })
+	os.exit(0)
+end
+
+if action == "unbind_static_lease" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local leases, by_mac = read_static_leases()
+	local target = nil
+	if payload.mac and is_valid_mac(payload.mac) then
+		target = by_mac[normalize_mac_key(payload.mac)]
+	elseif payload.sectionId and type(payload.sectionId) == "string" then
+		for _, l in ipairs(leases) do
+			if l.sectionId == payload.sectionId then
+				target = l
+				break
+			end
+		end
+	end
+	if not target or not target.sectionId or not target.sectionId:match("^[%w_@%[%]%-]+$") then
+		send_json({ ok = false, error = "Static lease entry not found" }, "404 Not Found")
+		os.exit(0)
+	end
+	os.execute("uci delete " .. shell_quote("dhcp." .. target.sectionId) .. " >/dev/null 2>&1")
+	os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq reload >/dev/null 2>&1 && sync")
+	send_json({ ok = true, mac = target.mac, sectionId = target.sectionId })
 	os.exit(0)
 end
 
@@ -1537,6 +1822,8 @@ end
 
 local release = sys_board.release or {}
 
+local static_leases, static_by_mac = read_static_leases()
+
 local payload = {
 	source = "live",
 	isp = read_isp(),
@@ -1560,7 +1847,8 @@ local payload = {
 	storage = read_storage(),
 	interfaces = ifaces,
 	switchPorts = read_switch_ports(),
-	clients = read_clients(),
+	clients = read_clients(static_by_mac),
+	staticLeases = static_leases,
 	processes = read_processes(cpu_cores),
 	logs = read_logs(),
 	conntrack = {

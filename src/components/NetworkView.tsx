@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import {
   Activity,
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   Cable,
@@ -8,6 +9,8 @@ import {
   Globe,
   Laptop,
   Network,
+  Pin,
+  PinOff,
   Radio,
   Server,
   ShieldAlert,
@@ -15,8 +18,14 @@ import {
   Smartphone,
   Tv,
   Wifi,
+  X,
 } from 'lucide-react'
-import type { DashboardSnapshot, DhcpClient, TelemetryPoint } from '../types/dashboard'
+import type {
+  DashboardSnapshot,
+  DhcpClient,
+  StaticDhcpLease,
+  TelemetryPoint,
+} from '../types/dashboard'
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
 
@@ -27,6 +36,17 @@ interface NetworkViewProps {
   onTrustDevice?: (client: DhcpClient) => Promise<void>
   onUntrustDevice?: (mac: string) => Promise<void>
   onTrustAllDevices?: () => Promise<void>
+  onBindStaticLease?: (payload: {
+    mac: string
+    ip: string
+    name?: string
+    currentIp?: string
+  }) => Promise<{ ok: boolean; error?: string }>
+  onUnbindStaticLease?: (payload: {
+    mac?: string
+    sectionId?: string
+    label?: string
+  }) => Promise<{ ok: boolean; error?: string }>
 }
 
 function clientIcon(hostname: string) {
@@ -37,7 +57,22 @@ function clientIcon(hostname: string) {
   return Laptop
 }
 
-type ClientFilter = 'all' | 'online' | 'untrusted' | '5G' | '2.4G' | 'lan'
+type ClientFilter = 'all' | 'online' | 'static' | 'untrusted' | '5G' | '2.4G' | 'lan'
+
+interface PinModalState {
+  mac: string
+  ip: string
+  name: string
+  currentIp?: string
+  isUpdate: boolean
+}
+
+interface UnpinModalState {
+  mac: string
+  sectionId?: string
+  ip: string
+  label: string
+}
 
 function rssiTone(rssi?: number): string {
   if (rssi === undefined) return 'text-slate-400'
@@ -53,10 +88,20 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   onTrustDevice,
   onUntrustDevice,
   onTrustAllDevices,
+  onBindStaticLease,
+  onUnbindStaticLease,
 }) => {
   const [clientFilter, setClientFilter] = useState<ClientFilter>('all')
   const [trustingAll, setTrustingAll] = useState(false)
+  const [pinModal, setPinModal] = useState<PinModalState | null>(null)
+  const [unpinModal, setUnpinModal] = useState<UnpinModalState | null>(null)
+  const [leaseBusy, setLeaseBusy] = useState(false)
+  const [leaseError, setLeaseError] = useState<string | null>(null)
   const { interfaces, clients } = snapshot
+  const staticLeases: StaticDhcpLease[] = snapshot.staticLeases ?? []
+
+  const isClientStatic = (c: DhcpClient) =>
+    Boolean(c.staticLease || c.leaseExpires === 'Static Lease')
 
   const filteredInterfaces = interfaces.filter((iface) => {
     if (!searchQuery.trim()) return true
@@ -71,6 +116,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
   const filteredClients = clients.filter((c) => {
     if (clientFilter === 'online' && !c.active) return false
+    if (clientFilter === 'static' && !isClientStatic(c)) return false
     if (clientFilter === 'untrusted' && c.trusted !== false) return false
     if (clientFilter === '5G' && c.band !== '5G') return false
     if (clientFilter === '2.4G' && c.band !== '2.4G') return false
@@ -80,15 +126,81 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     return (
       c.hostname.toLowerCase().includes(q) ||
       c.ip.includes(q) ||
+      (c.staticLeaseIp ?? '').includes(q) ||
       c.mac.toLowerCase().includes(q) ||
       (c.ssid ?? '').toLowerCase().includes(q) ||
       (c.band ?? '').toLowerCase().includes(q)
     )
   })
 
+  const clientMacSet = new Set(clients.map((c) => c.mac.toUpperCase()))
+  const offlineStaticLeases = staticLeases.filter((lease) => {
+    if (clientMacSet.has(lease.mac.toUpperCase())) return false
+    if (!searchQuery.trim()) return true
+    const q = searchQuery.toLowerCase()
+    return (
+      (lease.name ?? '').toLowerCase().includes(q) ||
+      lease.ip.includes(q) ||
+      lease.mac.toLowerCase().includes(q)
+    )
+  })
+
   const activeCount = clients.filter((c) => c.active).length
+  const staticCount = clients.filter(isClientStatic).length
   const untrustedCount = clients.filter((c) => c.trusted === false).length
   const wanIface = interfaces.find((i) => i.id === 'wan')
+  const lanCidr =
+    snapshot.interfaces.find((i) => i.id === 'lan')?.ipv4 || snapshot.system.routerIp
+
+  const openPinForClient = (client: DhcpClient) => {
+    setLeaseError(null)
+    const defaultName =
+      client.staticLeaseName ||
+      (client.hostname && client.hostname !== client.ip ? client.hostname : '')
+    setPinModal({
+      mac: client.mac,
+      ip: client.staticLeaseIp || client.ip,
+      name: defaultName,
+      currentIp: client.ip,
+      isUpdate: Boolean(client.staticLease),
+    })
+  }
+
+  const handleConfirmPin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!pinModal || !onBindStaticLease) return
+    setLeaseBusy(true)
+    setLeaseError(null)
+    const res = await onBindStaticLease({
+      mac: pinModal.mac,
+      ip: pinModal.ip.trim(),
+      name: pinModal.name.trim() || undefined,
+      currentIp: pinModal.currentIp,
+    })
+    setLeaseBusy(false)
+    if (res.ok) {
+      setPinModal(null)
+    } else {
+      setLeaseError(res.error || 'Failed to save static DHCP lease.')
+    }
+  }
+
+  const handleConfirmUnpin = async () => {
+    if (!unpinModal || !onUnbindStaticLease) return
+    setLeaseBusy(true)
+    setLeaseError(null)
+    const res = await onUnbindStaticLease({
+      mac: unpinModal.mac,
+      sectionId: unpinModal.sectionId,
+      label: unpinModal.label,
+    })
+    setLeaseBusy(false)
+    if (res.ok) {
+      setUnpinModal(null)
+    } else {
+      setLeaseError(res.error || 'Failed to remove static DHCP lease.')
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -413,6 +525,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 [
                   { id: 'all', label: 'All' },
                   { id: 'online', label: 'Online' },
+                  { id: 'static', label: staticCount > 0 ? `Static (${staticCount})` : 'Static' },
                   { id: 'untrusted', label: untrustedCount > 0 ? `Untrusted (${untrustedCount})` : 'Untrusted' },
                   { id: '5G', label: 'WiFi 5G' },
                   { id: '2.4G', label: 'WiFi 2.4G' },
@@ -541,18 +654,68 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       )}
                     </td>
                     <td className="py-3 pr-4">
-                      <span
-                        className={`rounded-lg px-2 py-0.5 text-[11px] font-medium ${
-                          client.leaseExpires === 'Static Lease'
-                            ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
-                            : 'bg-slate-200/70 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                        }`}
-                      >
-                        {client.leaseExpires}
-                      </span>
+                      {isClientStatic(client) ? (
+                        <div className="flex flex-col items-start gap-0.5">
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            <Pin className="h-3 w-3" />
+                            Static
+                          </span>
+                          {client.staticLeaseIp && client.staticLeaseIp !== client.ip && (
+                            <span className="font-mono-tabular text-[10px] text-amber-600 dark:text-amber-400">
+                              Pinned → {client.staticLeaseIp}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                          {client.leaseExpires}
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        {onBindStaticLease && (
+                          isClientStatic(client) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openPinForClient(client)}
+                                title="Edit static DHCP IP/MAC binding"
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2 py-1 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
+                              >
+                                <Pin className="h-3 w-3" />
+                                Edit IP
+                              </button>
+                              {onUnbindStaticLease && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLeaseError(null)
+                                    setUnpinModal({
+                                      mac: client.mac,
+                                      ip: client.staticLeaseIp || client.ip,
+                                      label: client.staticLeaseName || client.hostname,
+                                    })
+                                  }}
+                                  title="Unpin static DHCP lease"
+                                  className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                                >
+                                  <PinOff className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openPinForClient(client)}
+                              title="Pin current IP as static DHCP lease"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200/90 bg-white/80 px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-indigo-400/50 hover:text-indigo-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
+                            >
+                              <Pin className="h-3 w-3" />
+                              Pin IP
+                            </button>
+                          )
+                        )}
                         {client.trusted === false && onTrustDevice ? (
                           <button
                             type="button"
@@ -589,7 +752,249 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Statically bound offline devices (present in /etc/config/dhcp but not active/leased) */}
+        {offlineStaticLeases.length > 0 && (clientFilter === 'all' || clientFilter === 'static') && (
+          <div className="mt-5 border-t border-slate-200/70 pt-4 dark:border-white/10">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <Pin className="h-3.5 w-3.5 text-indigo-500" />
+                Offline Static DHCP Bindings ({offlineStaticLeases.length})
+              </span>
+              <span className="text-[11px] text-slate-400">Stored in /etc/config/dhcp</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {offlineStaticLeases.map((lease) => (
+                <div
+                  key={`${lease.sectionId}-${lease.mac}`}
+                  className="glass-inset flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                      {lease.name || lease.ip}
+                    </div>
+                    <div className="font-mono-tabular text-[11px] text-sky-700 dark:text-sky-300">
+                      {lease.ip}
+                    </div>
+                    <div className="font-mono-tabular text-[10px] text-slate-400">{lease.mac}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {onBindStaticLease && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLeaseError(null)
+                          setPinModal({
+                            mac: lease.mac,
+                            ip: lease.ip,
+                            name: lease.name || '',
+                            isUpdate: true,
+                          })
+                        }}
+                        className="rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1 text-[10.5px] font-semibold text-slate-600 hover:border-indigo-400/50 hover:text-indigo-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {onUnbindStaticLease && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLeaseError(null)
+                          setUnpinModal({
+                            mac: lease.mac,
+                            sectionId: lease.sectionId,
+                            ip: lease.ip,
+                            label: lease.name || lease.ip,
+                          })
+                        }}
+                        title="Remove static lease"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                      >
+                        <PinOff className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
+
+      {/* Pin / Edit Static DHCP Lease Modal */}
+      {pinModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !leaseBusy && setPinModal(null)}
+        >
+          <form
+            onSubmit={handleConfirmPin}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                  <Pin className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {pinModal.isUpdate ? 'Update Static DHCP Lease' : 'Pin Static DHCP Lease'}
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Bind IPv4 to MAC in OpenWrt <span className="font-mono-tabular">/etc/config/dhcp</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={leaseBusy}
+                onClick={() => setPinModal(null)}
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs">
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">MAC Address</span>
+                <input
+                  value={pinModal.mac}
+                  readOnly
+                  className="font-mono-tabular mt-1 w-full cursor-not-allowed rounded-xl border border-slate-200/80 bg-slate-100/80 px-3 py-2 text-xs text-slate-500 outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400"
+                />
+              </label>
+
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Static IPv4 Address{' '}
+                  <span className="font-mono-tabular font-normal text-slate-400">({lanCidr})</span>
+                </span>
+                <input
+                  required
+                  value={pinModal.ip}
+                  onChange={(e) => setPinModal({ ...pinModal, ip: e.target.value })}
+                  placeholder="192.168.1.100"
+                  className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Hostname <span className="font-normal text-slate-400">(optional)</span>
+                </span>
+                <input
+                  value={pinModal.name}
+                  onChange={(e) => setPinModal({ ...pinModal, name: e.target.value })}
+                  placeholder="e.g. mini-server-1"
+                  maxLength={63}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+
+              {pinModal.currentIp && pinModal.ip.trim() !== pinModal.currentIp && (
+                <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Changing IP from <strong className="font-mono-tabular">{pinModal.currentIp}</strong> takes
+                    effect when the client renews its DHCP lease or reconnects to Wi-Fi/LAN.
+                  </span>
+                </div>
+              )}
+
+              {leaseError && (
+                <div className="flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{leaseError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={leaseBusy}
+                onClick={() => setPinModal(null)}
+                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={leaseBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-60"
+              >
+                <Pin className="h-3.5 w-3.5" />
+                {leaseBusy
+                  ? 'Saving...'
+                  : pinModal.isUpdate
+                  ? 'Update Lease'
+                  : 'Pin Static IP'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Confirm Unpin Static DHCP Lease Modal */}
+      {unpinModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !leaseBusy && setUnpinModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-sm rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <PinOff className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Unpin Static DHCP Lease?
+                </h4>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Remove the IP/MAC binding for{' '}
+                  <strong className="text-slate-800 dark:text-slate-100">{unpinModal.label}</strong> (
+                  <span className="font-mono-tabular">{unpinModal.ip}</span> /{' '}
+                  <span className="font-mono-tabular">{unpinModal.mac}</span>)? The device will receive a
+                  dynamic IP on future renewals.
+                </p>
+              </div>
+            </div>
+
+            {leaseError && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{leaseError}</span>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={leaseBusy}
+                onClick={() => setUnpinModal(null)}
+                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={leaseBusy}
+                onClick={() => void handleConfirmUnpin()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
+              >
+                <PinOff className="h-3.5 w-3.5" />
+                {leaseBusy ? 'Removing...' : 'Unpin Lease'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

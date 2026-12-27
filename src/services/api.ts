@@ -275,6 +275,7 @@ export async function fetchDashboardSnapshot(
       interfaces: Array.isArray(data.interfaces) ? data.interfaces : [],
       switchPorts: Array.isArray(data.switchPorts) ? data.switchPorts : [],
       clients: Array.isArray(data.clients) ? data.clients : [],
+      staticLeases: Array.isArray(data.staticLeases) ? data.staticLeases : [],
       processes: Array.isArray(data.processes) ? data.processes : [],
       logs: Array.isArray(data.logs) ? data.logs : [],
       servers: Array.isArray(data.servers)
@@ -545,6 +546,62 @@ export async function trustAllClientDevices(
     return { ok: true, count: data.count }
   } catch {
     return { ok: false }
+  }
+}
+
+export async function bindStaticDhcpLease(
+  settings: DashboardSettings,
+  payload: { mac: string; ip: string; name?: string }
+): Promise<{ ok: boolean; updated?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=bind_static_lease`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      6000
+    )
+    const data = (await res.json()) as { ok?: boolean; updated?: boolean; error?: string }
+    if (res.ok && data.ok) {
+      return { ok: true, updated: Boolean(data.updated) }
+    }
+    return { ok: false, error: data.error || `Failed to bind static lease (HTTP ${res.status})` }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function unbindStaticDhcpLease(
+  settings: DashboardSettings,
+  payload: { mac?: string; sectionId?: string }
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=unbind_static_lease`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      6000
+    )
+    const data = (await res.json()) as { ok?: boolean; error?: string }
+    if (res.ok && data.ok) {
+      return { ok: true }
+    }
+    return { ok: false, error: data.error || `Failed to remove static lease (HTTP ${res.status})` }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
   }
 }
 
