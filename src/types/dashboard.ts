@@ -165,6 +165,18 @@ export type DeviceIconKind =
   | 'gaming'
   | 'iot'
 
+export type ClientBlockMode = 'wan' | 'full'
+
+export interface ClientControlStatus {
+  shaperEngine: 'tc-htb' | 'iptables-hashlimit' | 'none' | string
+  wanDevice?: string
+  fastPathMode?: string
+  appliedRules?: number
+  blockedCount: number
+  limitedCount: number
+  appliedAt?: string
+}
+
 export interface DhcpClient {
   hostname: string
   alias?: string
@@ -176,6 +188,10 @@ export interface DhcpClient {
   leaseExpires: string
   active: boolean
   trusted?: boolean
+  blocked?: boolean
+  blockMode?: ClientBlockMode
+  limitDownKbps?: number
+  limitUpKbps?: number
   staticLease?: boolean
   staticLeaseIp?: string
   staticLeaseName?: string
@@ -310,6 +326,7 @@ export interface DashboardSnapshot {
   clients: DhcpClient[]
   staticLeases?: StaticDhcpLease[]
   dhcpAccessControl?: DhcpAccessControl
+  clientControlStatus?: ClientControlStatus | null
   processes: ProcessItem[]
   logs: SystemLogEntry[]
   conntrack: {

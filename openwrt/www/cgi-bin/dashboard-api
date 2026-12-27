@@ -16,7 +16,10 @@ local CFG = {
 	DHCP_ACL_FILE = "/etc/dashboard/dhcp-acl.json",
 	DEVICE_META_FILE = "/etc/dashboard/device-meta.json",
 	PORT_STATE_FILE = "/etc/dashboard/port-state.json",
+	CLIENT_POLICIES_FILE = "/etc/dashboard/client-policies.json",
+	CLIENT_CONTROL_STATUS_FILE = "/tmp/dashboard-client-control-status.json",
 	ALERT_MONITOR_BIN = "/usr/sbin/dashboard-alert-monitor",
+	CLIENT_CONTROL_BIN = "/usr/sbin/dashboard-client-control",
 	CRONTAB_FILE = "/etc/crontabs/root",
 	ISP_CACHE_FILE = "/tmp/dashboard-isp.json",
 	ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json",
@@ -1354,6 +1357,8 @@ local function read_clients(static_by_mac)
 	end
 	local known = load_known_devices(clients)
 	local device_meta = read_json(CFG.DEVICE_META_FILE)
+	local policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	if type(policies) ~= "table" then policies = {} end
 	for _, c in ipairs(clients) do
 		local sl = static_by_mac[normalize_mac_key(c.mac)]
 		c.trusted = (known[c.mac] ~= nil) or (sl ~= nil)
@@ -1366,6 +1371,21 @@ local function read_clients(static_by_mac)
 			end
 		else
 			c.staticLease = false
+		end
+		local p = policies[c.mac]
+		if type(p) == "table" then
+			c.blocked = (p.blocked == true)
+			if p.blocked == true then
+				c.blockMode = (p.blockMode == "full") and "full" or "wan"
+			end
+			if tonumber(p.limitDownKbps) and tonumber(p.limitDownKbps) > 0 then
+				c.limitDownKbps = math.floor(tonumber(p.limitDownKbps))
+			end
+			if tonumber(p.limitUpKbps) and tonumber(p.limitUpKbps) > 0 then
+				c.limitUpKbps = math.floor(tonumber(p.limitUpKbps))
+			end
+		else
+			c.blocked = false
 		end
 		if type(device_meta) == "table" then
 			local m = device_meta[c.mac]
@@ -1383,6 +1403,7 @@ local function read_clients(static_by_mac)
 		end
 	end
 	table.sort(clients, function(a, b)
+		if a.blocked ~= b.blocked then return a.blocked end
 		if a.trusted ~= b.trusted then return not a.trusted end
 		if a.active ~= b.active then return a.active end
 		return (a.ip or "") < (b.ip or "")
@@ -1785,6 +1806,7 @@ if action == "export_backup" then
 	local alerts = read_json(CFG.ALERTS_FILE)
 	local known_devices = read_json(CFG.KNOWN_DEVICES_FILE)
 	local device_meta = read_json(CFG.DEVICE_META_FILE)
+	local client_policies = read_json(CFG.CLIENT_POLICIES_FILE)
 	local static_leases, _, ignored_hosts = read_dhcp_hosts()
 	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
 	send_json({
@@ -1796,6 +1818,7 @@ if action == "export_backup" then
 		alerts = alerts,
 		knownDevices = known_devices,
 		deviceMeta = device_meta,
+		clientPolicies = client_policies,
 		staticLeases = static_leases,
 		dhcpAcl = {
 			mode = dhcp_acl.mode,
@@ -1835,6 +1858,11 @@ if action == "import_backup" then
 	if type(parsed.deviceMeta) == "table" then
 		write_file(CFG.DEVICE_META_FILE, cjson.encode(parsed.deviceMeta))
 		restored[#restored + 1] = "deviceMeta"
+	end
+	if type(parsed.clientPolicies) == "table" then
+		write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(parsed.clientPolicies))
+		os.execute(CFG.CLIENT_CONTROL_BIN .. " apply </dev/null >/dev/null 2>&1")
+		restored[#restored + 1] = "clientPolicies"
 	end
 	if type(parsed.staticLeases) == "table" and #parsed.staticLeases > 0 then
 		local any_lease = false
@@ -1879,6 +1907,143 @@ if action == "import_backup" then
 	end
 	os.remove(CFG.PROBE_CACHE_FILE)
 	send_json({ ok = true, restored = restored })
+	os.exit(0)
+end
+
+if action == "set_client_limit" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" or not is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Valid MAC address is required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local down_kbps = math.floor(tonumber(payload.limitDownKbps) or 0)
+	local up_kbps = math.floor(tonumber(payload.limitUpKbps) or 0)
+	if down_kbps < 0 or down_kbps > 1000000 or up_kbps < 0 or up_kbps > 1000000 then
+		send_json({ ok = false, error = "Rate limit must be between 0 and 1,000,000 Kbps" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	if type(policies) ~= "table" then policies = {} end
+	local entry = type(policies[mac]) == "table" and policies[mac] or { mac = mac, blocked = false }
+	entry.mac = mac
+	if payload.hostname and tostring(payload.hostname) ~= "" then
+		entry.hostname = tostring(payload.hostname)
+	end
+	if type(payload.ip) == "string" and ipv4_to_num(trim(payload.ip)) then
+		entry.ip = trim(payload.ip)
+	end
+	entry.limitDownKbps = down_kbps
+	entry.limitUpKbps = up_kbps
+	entry.updatedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
+
+	if entry.blocked ~= true and down_kbps == 0 and up_kbps == 0 then
+		policies[mac] = nil
+	else
+		policies[mac] = entry
+	end
+
+	if not read_file(CFG.CLIENT_CONTROL_BIN) then
+		send_json({
+			ok = false,
+			error = "Client control enforcer (" .. CFG.CLIENT_CONTROL_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(policies))
+	local out = run_cmd("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null 2>/dev/null")
+	os.execute("sync")
+	local ok_st, ctrl_st = pcall(cjson.decode, out)
+	if (down_kbps > 0 or up_kbps > 0) and (not ok_st or type(ctrl_st) ~= "table" or ctrl_st.shaperEngine == "none" or (tonumber(ctrl_st.appliedRules) or 0) == 0) then
+		local eng = (ok_st and type(ctrl_st) == "table" and tostring(ctrl_st.shaperEngine or "none")) or "failed"
+		local rules = (ok_st and type(ctrl_st) == "table" and tonumber(ctrl_st.appliedRules)) or 0
+		send_json({
+			ok = false,
+			error = string.format(
+				"Bandwidth policy saved, but the router could not enforce it (engine=%s, rules=%d). Check that tc/iptables modules are available and the device has an active IPv4.",
+				eng, rules
+			),
+			status = ok_st and ctrl_st or nil,
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
+	os.exit(0)
+end
+
+if action == "set_client_block" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" or not is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Valid MAC address is required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local blocked = (payload.blocked == true)
+	local block_mode = (payload.blockMode == "full") and "full" or "wan"
+
+	if blocked then
+		local admin_ip = get_remote_ipv4() or ""
+		local admin_mac = resolve_mac_for_ip(admin_ip)
+		local router_ip_lan = get_lan_subnet()
+		local target_ip = trim(tostring(payload.ip or ""))
+		if (admin_mac and normalize_mac_key(admin_mac) == normalize_mac_key(mac))
+			or (admin_ip ~= "" and target_ip ~= "" and target_ip == admin_ip)
+			or (target_ip ~= "" and target_ip == router_ip_lan) then
+			send_json({
+				ok = false,
+				error = "Self-lockout protection: cannot block your current admin device or the router gateway IP.",
+			}, "403 Forbidden")
+			os.exit(0)
+		end
+	end
+
+	local policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	if type(policies) ~= "table" then policies = {} end
+	local entry = type(policies[mac]) == "table" and policies[mac] or { mac = mac, limitDownKbps = 0, limitUpKbps = 0 }
+	entry.mac = mac
+	if payload.hostname and tostring(payload.hostname) ~= "" then
+		entry.hostname = tostring(payload.hostname)
+	end
+	if type(payload.ip) == "string" and ipv4_to_num(trim(payload.ip)) then
+		entry.ip = trim(payload.ip)
+	end
+	entry.blocked = blocked
+	entry.blockMode = blocked and block_mode or nil
+	entry.updatedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
+
+	if not blocked and (tonumber(entry.limitDownKbps) or 0) == 0 and (tonumber(entry.limitUpKbps) or 0) == 0 then
+		policies[mac] = nil
+	else
+		policies[mac] = entry
+	end
+
+	if not read_file(CFG.CLIENT_CONTROL_BIN) then
+		send_json({
+			ok = false,
+			error = "Client control enforcer (" .. CFG.CLIENT_CONTROL_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(policies))
+	local out = run_cmd("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null 2>/dev/null")
+	os.execute("sync")
+	local ok_st, ctrl_st = pcall(cjson.decode, out)
+	if blocked and (not ok_st or type(ctrl_st) ~= "table") then
+		send_json({
+			ok = false,
+			error = "Block policy saved, but router enforcer failed to apply firewall rules.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
 	os.exit(0)
 end
 
@@ -2704,6 +2869,7 @@ local payload = {
 	clients = overview_clients,
 	staticLeases = static_leases,
 	dhcpAccessControl = dhcp_acl,
+	clientControlStatus = read_json(CFG.CLIENT_CONTROL_STATUS_FILE),
 	processes = read_processes(cpu_cores),
 	logs = read_logs(),
 	conntrack = {

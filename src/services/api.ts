@@ -1,6 +1,7 @@
 import type {
   AlertConfig,
   ArmMiniServer,
+  ClientBlockMode,
   DashboardSettings,
   DashboardSnapshot,
   DeviceIconKind,
@@ -355,6 +356,7 @@ export async function fetchDashboardSnapshot(
             adminMac: data.dhcpAccessControl.adminMac ?? null,
           }
         : fallback.dhcpAccessControl,
+      clientControlStatus: data.clientControlStatus ?? null,
       processes: Array.isArray(data.processes) ? data.processes : [],
       logs: Array.isArray(data.logs) ? data.logs : [],
       servers: Array.isArray(data.servers)
@@ -987,6 +989,72 @@ export async function setNetworkInterfaceState(
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Router unreachable' }
+  }
+}
+
+export async function setClientBandwidthLimit(
+  settings: DashboardSettings,
+  payload: { mac: string; hostname?: string; ip?: string; limitDownKbps: number; limitUpKbps: number }
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_client_limit`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      8000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to update bandwidth limit (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function setClientBlockPolicy(
+  settings: DashboardSettings,
+  payload: {
+    mac: string
+    hostname?: string
+    ip?: string
+    blocked: boolean
+    blockMode?: ClientBlockMode
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_client_block`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      8000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to update block policy (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
   }
 }
 

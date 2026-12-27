@@ -9,6 +9,7 @@ import {
   Cable,
   CheckCircle2,
   Clock,
+  Gauge,
   Globe,
   MoreHorizontal,
   Network,
@@ -22,6 +23,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   Sparkles,
   Trash2,
   Users,
@@ -29,6 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import type {
+  ClientBlockMode,
   DashboardSnapshot,
   DeviceIconKind,
   DhcpAclMode,
@@ -91,11 +94,48 @@ interface NetworkViewProps {
     id: string
     enabled: boolean
   }) => Promise<{ ok: boolean; error?: string }>
+  onSetClientLimit?: (payload: {
+    client: DhcpClient
+    limitDownKbps: number
+    limitUpKbps: number
+  }) => Promise<{ ok: boolean; error?: string }>
+  onSetClientBlock?: (payload: {
+    client: DhcpClient
+    blocked: boolean
+    blockMode?: ClientBlockMode
+  }) => Promise<{ ok: boolean; error?: string }>
 }
 
-type ClientFilter = 'all' | 'online' | 'static' | 'blacklisted' | 'untrusted' | '5G' | '2.4G' | 'lan'
+type ClientFilter =
+  | 'all'
+  | 'online'
+  | 'static'
+  | 'blacklisted'
+  | 'blocked'
+  | 'untrusted'
+  | '5G'
+  | '2.4G'
+  | 'lan'
+
+const RATE_PRESETS_MBPS = [
+  { label: '2 Mbps', down: 2, up: 1 },
+  { label: '5 Mbps', down: 5, up: 2 },
+  { label: '10 Mbps', down: 10, up: 5 },
+  { label: '25 Mbps', down: 25, up: 10 },
+  { label: '50 Mbps', down: 50, up: 25 },
+  { label: 'Unlimited', down: 0, up: 0 },
+] as const
+
+function formatKbpsRate(kbps?: number): string {
+  if (!kbps || kbps <= 0) return '∞'
+  if (kbps >= 1000) {
+    const mbps = kbps / 1000
+    return `${Number.isInteger(mbps) ? mbps : mbps.toFixed(1)} Mbps`
+  }
+  return `${kbps} Kbps`
+}
 type NetworkTab = 'clients' | 'isp' | 'interfaces'
-type ClientSortKey = 'device' | 'ip' | 'connection' | 'signal' | 'uptime' | 'lease' | 'status'
+type ClientSortKey = 'device' | 'ip' | 'connection' | 'signal' | 'uptime' | 'lease' | 'limit' | 'status'
 type SortDir = 'asc' | 'desc'
 
 interface PowerConfirmState {
@@ -293,6 +333,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   onSaveDeviceMeta,
   onToggleSwitchPort,
   onToggleInterface,
+  onSetClientLimit,
+  onSetClientBlock,
 }) => {
   const [networkTab, setNetworkTab] = useState<NetworkTab>('clients')
   const [clientFilter, setClientFilter] = useState<ClientFilter>('all')
@@ -300,6 +342,13 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [powerBusyKey, setPowerBusyKey] = useState<string | null>(null)
   const [powerConfirm, setPowerConfirm] = useState<PowerConfirmState | null>(null)
+  const [limitTarget, setLimitTarget] = useState<DhcpClient | null>(null)
+  const [downMbpsInput, setDownMbpsInput] = useState<string>('')
+  const [upMbpsInput, setUpMbpsInput] = useState<string>('')
+  const [blockTarget, setBlockTarget] = useState<DhcpClient | null>(null)
+  const [blockMode, setBlockMode] = useState<ClientBlockMode>('wan')
+  const [policyBusy, setPolicyBusy] = useState(false)
+  const [policyError, setPolicyError] = useState<string | null>(null)
   const [trustingAll, setTrustingAll] = useState(false)
   const [editingClient, setEditingClient] = useState<DhcpClient | null>(null)
   const [aliasInput, setAliasInput] = useState('')
@@ -428,6 +477,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     if (clientFilter === 'online' && !c.active) return false
     if (clientFilter === 'static' && !isClientStatic(c)) return false
     if (clientFilter === 'blacklisted' && !isClientBlacklisted(c)) return false
+    if (clientFilter === 'blocked' && c.blocked !== true) return false
     if (clientFilter === 'untrusted' && c.trusted !== false) return false
     if (clientFilter === '5G' && c.band !== '5G') return false
     if (clientFilter === '2.4G' && c.band !== '2.4G') return false
@@ -496,8 +546,20 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           cmp = rank(a) - rank(b)
           break
         }
+        case 'limit': {
+          const cap = (c: DhcpClient) => {
+            if (c.blocked) return Number.MAX_SAFE_INTEGER
+            const dn = c.limitDownKbps && c.limitDownKbps > 0 ? c.limitDownKbps : 0
+            const up = c.limitUpKbps && c.limitUpKbps > 0 ? c.limitUpKbps : 0
+            if (dn > 0) return dn
+            if (up > 0) return up
+            return Number.MAX_SAFE_INTEGER - 1
+          }
+          cmp = cap(a) - cap(b)
+          break
+        }
         case 'status':
-          cmp = (a.active ? 1 : 0) - (b.active ? 1 : 0)
+          cmp = (a.blocked ? -1 : a.active ? 1 : 0) - (b.blocked ? -1 : b.active ? 1 : 0)
           break
       }
       if (cmp === 0) {
@@ -635,6 +697,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const staticCount = clients.filter(isClientStatic).length
   const totalWhitelistedCount = staticLeases.length
   const blacklistedCount = blacklistEntries.length
+  const blockedCount = clients.filter((c) => c.blocked === true).length
   const untrustedCount = clients.filter((c) => c.trusted === false).length
   const unpinnedOnlineCount = clients.filter(
     (c) => c.active && !isClientStatic(c) && !isClientBlacklisted(c)
@@ -671,6 +734,68 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const jumpToClientFilter = (filter: ClientFilter) => {
     setNetworkTab('clients')
     setClientFilter(filter)
+  }
+
+  const openLimitModal = (client: DhcpClient) => {
+    setPolicyError(null)
+    setLimitTarget(client)
+    setDownMbpsInput(client.limitDownKbps ? String(client.limitDownKbps / 1000) : '')
+    setUpMbpsInput(client.limitUpKbps ? String(client.limitUpKbps / 1000) : '')
+  }
+
+  const handleSaveLimit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!limitTarget || !onSetClientLimit) return
+    const downVal = downMbpsInput.trim() === '' ? 0 : Number(downMbpsInput)
+    const upVal = upMbpsInput.trim() === '' ? 0 : Number(upMbpsInput)
+    if (
+      Number.isNaN(downVal) ||
+      Number.isNaN(upVal) ||
+      downVal < 0 ||
+      upVal < 0 ||
+      downVal > 1000 ||
+      upVal > 1000
+    ) {
+      setPolicyError('Please enter valid speeds between 0 and 1000 Mbps.')
+      return
+    }
+    setPolicyBusy(true)
+    setPolicyError(null)
+    const res = await onSetClientLimit({
+      client: limitTarget,
+      limitDownKbps: Math.round(downVal * 1000),
+      limitUpKbps: Math.round(upVal * 1000),
+    })
+    setPolicyBusy(false)
+    if (res.ok) {
+      setLimitTarget(null)
+    } else {
+      setPolicyError(res.error || 'Failed to apply bandwidth limit.')
+    }
+  }
+
+  const handleConfirmBlock = async () => {
+    if (!blockTarget || !onSetClientBlock) return
+    setPolicyBusy(true)
+    setPolicyError(null)
+    const res = await onSetClientBlock({
+      client: blockTarget,
+      blocked: true,
+      blockMode,
+    })
+    setPolicyBusy(false)
+    if (res.ok) {
+      setBlockTarget(null)
+    } else {
+      setPolicyError(res.error || 'Failed to block client.')
+    }
+  }
+
+  const handleUnblock = async (client: DhcpClient) => {
+    if (!onSetClientBlock) return
+    setPolicyBusy(true)
+    await onSetClientBlock({ client, blocked: false })
+    setPolicyBusy(false)
   }
 
   const openPinForClient = (client: DhcpClient, fromBlacklist = false) => {
@@ -941,7 +1066,9 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           type="button"
           onClick={() =>
             jumpToClientFilter(
-              untrustedCount > 0
+              blockedCount > 0
+                ? 'blocked'
+                : untrustedCount > 0
                 ? 'untrusted'
                 : blacklistedCount > 0
                 ? 'blacklisted'
@@ -952,6 +1079,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             networkTab === 'clients' &&
             (clientFilter === 'static' ||
               clientFilter === 'blacklisted' ||
+              clientFilter === 'blocked' ||
               clientFilter === 'untrusted')
               ? 'ring-1 ring-indigo-500/30'
               : ''
@@ -987,6 +1115,11 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 ? `Blacklist: ${blacklistedCount}`
                 : 'Open DHCP'}
             </span>
+            {blockedCount > 0 && (
+              <span className="rounded-md bg-rose-500/15 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">
+                Blocked: {blockedCount}
+              </span>
+            )}
             {untrustedCount > 0 && (
               <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
                 New: {untrustedCount}
@@ -1817,6 +1950,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     id: 'blacklisted',
                     label: blacklistedCount > 0 ? `Blacklisted (${blacklistedCount})` : 'Blacklisted',
                   },
+                  {
+                    id: 'blocked',
+                    label: blockedCount > 0 ? `Blocked (${blockedCount})` : 'Blocked',
+                  },
                   { id: 'untrusted', label: untrustedCount > 0 ? `Untrusted (${untrustedCount})` : 'Untrusted' },
                   { id: '5G', label: 'WiFi 5G' },
                   { id: '2.4G', label: 'WiFi 2.4G' },
@@ -2009,9 +2146,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 <th className="pb-3 pl-3.5 font-semibold">{renderSortButton('Device', 'device')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('IPv4 / MAC', 'ip')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Connection', 'connection')}</th>
-                <th className="pb-3 font-semibold">{renderSortButton('Signal / Link', 'signal')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Link', 'signal')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Uptime', 'uptime')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Lease', 'lease')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Limit', 'limit')}</th>
                 <th className="pb-3 font-semibold">{renderSortButton('Status', 'status')}</th>
                 <th className="pr-3.5 pb-3 text-right font-semibold">Actions</th>
               </tr>
@@ -2019,7 +2157,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.06]">
               {sortedClients.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-xs text-slate-400">
+                  <td colSpan={9} className="py-8 text-center text-xs text-slate-400">
                     No active or leased clients match the current filter.
                   </td>
                 </tr>
@@ -2030,6 +2168,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 const hasAlias = Boolean(client.alias && client.alias.trim() !== '' && client.alias.trim() !== client.hostname)
                 const isWifi = client.connectionType === 'wifi'
                 const connBadge = getConnectionBadge(client)
+                const hasLimit = Boolean(
+                  (client.limitDownKbps && client.limitDownKbps > 0) ||
+                    (client.limitUpKbps && client.limitUpKbps > 0)
+                )
                 const isMenuOpen =
                   actionMenu !== null &&
                   actionMenu.client.mac.toUpperCase() === client.mac.toUpperCase()
@@ -2040,12 +2182,18 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     onAddDhcpBlacklist ||
                     onRemoveDhcpBlacklist ||
                     onTrustDevice ||
-                    onUntrustDevice
+                    onUntrustDevice ||
+                    onSetClientLimit ||
+                    onSetClientBlock
                 )
                 return (
                   <tr
                     key={`${client.ip}-${client.mac}`}
-                    className="group transition-colors hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                    className={`group transition-colors ${
+                      client.blocked
+                        ? 'bg-rose-500/[0.04] hover:bg-rose-500/[0.07] dark:bg-rose-500/[0.06]'
+                        : 'hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]'
+                    }`}
                   >
                     <td className="py-3 pr-4 pl-3.5">
                       <div className="flex items-center gap-2.5">
@@ -2053,7 +2201,11 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           <Icon className="h-4 w-4" />
                           <span
                             className={`absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-2 ring-white dark:ring-slate-900 ${
-                              client.active ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                              client.blocked
+                                ? 'bg-rose-500'
+                                : client.active
+                                  ? 'bg-emerald-500'
+                                  : 'bg-slate-300 dark:bg-slate-600'
                             }`}
                           />
                         </div>
@@ -2078,7 +2230,13 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                                 This Device
                               </span>
                             )}
-                            {client.trusted === false && (
+                            {client.blocked && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                                <ShieldOff className="h-2.5 w-2.5" />
+                                Blocked ({client.blockMode === 'full' ? 'Full' : 'WAN'})
+                              </span>
+                            )}
+                            {client.trusted === false && !client.blocked && (
                               <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
                                 <ShieldAlert className="h-2.5 w-2.5" />
                                 New
@@ -2125,7 +2283,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           className={`inline-flex w-fit items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-semibold ${connBadge.className}`}
                         >
                           <Cable className="h-3 w-3" />
-                          <span>{connBadge.label}</span>
+                          <span className="text-nowrap">{connBadge.label}</span>
                           {connBadge.subTag && (
                             <span className="font-mono-tabular rounded bg-black/5 px-1 py-[1px] text-[9.5px] font-bold tracking-tight dark:bg-white/10">
                               {connBadge.subTag}
@@ -2139,7 +2297,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     <td className="font-mono-tabular py-3 pr-4">
                       {isWifi && client.rssi !== undefined ? (
                         <div>
-                          <span className={`font-semibold ${rssiTone(client.rssi)}`}>
+                          <span className={`font-semibold text-nowrap ${rssiTone(client.rssi)}`}>
                             {client.rssi} dBm
                           </span>
                           {client.linkSpeedMbps ? (
@@ -2150,7 +2308,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         </div>
                       ) : client.linkSpeedMbps ? (
                         <span
-                          className={`font-semibold ${
+                          className={`font-semibold text-nowrap ${
                             client.linkSpeedMbps >= 1000
                               ? 'text-emerald-700 dark:text-emerald-300'
                               : 'text-violet-700 dark:text-violet-300'
@@ -2164,11 +2322,11 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     </td>
                     <td className="font-mono-tabular py-3 pr-4">
                       {client.active && client.uptimeSeconds !== undefined && client.uptimeSeconds > 0 ? (
-                        <span className="font-medium text-slate-700 dark:text-slate-200">
+                        <span className="font-medium text-slate-700 dark:text-slate-200 text-nowrap">
                           {formatShortUptime(client.uptimeSeconds)}
                         </span>
                       ) : !client.active && client.inactiveSeconds !== undefined && client.inactiveSeconds > 0 ? (
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-[11px] text-slate-400 text-nowrap">
                           Idle {formatShortUptime(client.inactiveSeconds)}
                         </span>
                       ) : (
@@ -2206,7 +2364,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         </div>
                       ) : (
                         <div className="flex flex-col items-start gap-0.5">
-                          <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                          <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300 text-nowrap">
                             {client.leaseExpires}
                           </span>
                           {aclMode === 'whitelist' && (
@@ -2218,19 +2376,64 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       )}
                     </td>
                     <td className="py-3 pr-4">
+                      {client.blocked ? (
+                        <span className="text-[11px] text-slate-400">—</span>
+                      ) : hasLimit ? (
+                        onSetClientLimit ? (
+                          <button
+                            type="button"
+                            onClick={() => openLimitModal(client)}
+                            title="Edit or clear bandwidth limit"
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-500/20 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+                          >
+                            <Gauge className="h-3 w-3 shrink-0" />
+                            <span>
+                              ↓ {formatKbpsRate(client.limitDownKbps)} · ↑{' '}
+                              {formatKbpsRate(client.limitUpKbps)}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            <Gauge className="h-3 w-3 shrink-0" />
+                            <span>
+                              ↓ {formatKbpsRate(client.limitDownKbps)} · ↑{' '}
+                              {formatKbpsRate(client.limitUpKbps)}
+                            </span>
+                          </span>
+                        )
+                      ) : onSetClientLimit ? (
+                        <button
+                          type="button"
+                          onClick={() => openLimitModal(client)}
+                          title="Set bandwidth speed limit"
+                          className="inline-flex items-center gap-1 rounded-lg border border-transparent bg-slate-200/60 px-2 py-0.5 text-[10.5px] font-medium text-slate-500 transition-colors hover:border-indigo-400/40 hover:bg-indigo-500/10 hover:text-indigo-700 dark:bg-white/[0.06] dark:text-slate-400 dark:hover:text-indigo-300"
+                        >
+                          Unlimited
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Unlimited</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4">
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${
-                          client.active
-                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-200/70 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                          client.blocked
+                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : client.active
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-200/70 text-slate-500 dark:bg-white/10 dark:text-slate-400'
                         }`}
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
-                            client.active ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+                            client.blocked
+                              ? 'bg-rose-500'
+                              : client.active
+                                ? 'bg-emerald-500'
+                                : 'bg-slate-400 dark:bg-slate-500'
                           }`}
                         />
-                        {client.active ? 'Online' : 'Idle'}
+                        {client.blocked ? 'Blocked' : client.active ? 'Online' : 'Idle'}
                       </span>
                     </td>
                     <td className="py-3 pr-3.5 text-right">
@@ -2268,7 +2471,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 <Pin className="h-3.5 w-3.5 text-indigo-500" />
                 Offline Static / Whitelisted DHCP Bindings ({offlineStaticLeases.length})
               </span>
-              <span className="text-[11px] text-slate-400">Stored in /etc/config/dhcp</span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {offlineStaticLeases.map((lease) => (
@@ -2408,6 +2610,37 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+        {snapshot.clientControlStatus &&
+          (snapshot.clientControlStatus.blockedCount > 0 ||
+            snapshot.clientControlStatus.limitedCount > 0) && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3 text-[11px] text-slate-500 dark:border-white/10 dark:text-slate-400">
+              <span>
+                Active firewall &amp; QoS policies:{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {snapshot.clientControlStatus.blockedCount} blocked
+                </strong>
+                {' · '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {snapshot.clientControlStatus.limitedCount} rate-limited
+                </strong>
+              </span>
+              <span className="font-mono-tabular text-[10.5px] text-slate-400">
+                Shaper: {snapshot.clientControlStatus.shaperEngine}
+                {typeof snapshot.clientControlStatus.appliedRules === 'number' &&
+                snapshot.clientControlStatus.appliedRules > 0
+                  ? ` (${snapshot.clientControlStatus.appliedRules} rules)`
+                  : ''}
+                {snapshot.clientControlStatus.fastPathMode &&
+                snapshot.clientControlStatus.fastPathMode !== 'none'
+                  ? ` · Fast-path: ${snapshot.clientControlStatus.fastPathMode}`
+                  : ''}
+                {snapshot.clientControlStatus.appliedAt
+                  ? ` · Synced ${snapshot.clientControlStatus.appliedAt}`
+                  : ''}
+              </span>
             </div>
           )}
       </section>
@@ -2630,6 +2863,93 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 </div>
               )}
 
+              {/* Group 2.5: Bandwidth & Firewall */}
+              {(onSetClientLimit || onSetClientBlock) && (
+                <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
+                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    Bandwidth &amp; Firewall
+                  </div>
+                  {onSetClientLimit && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionMenu(null)
+                        openLimitModal(liveClient)
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-indigo-500/10"
+                    >
+                      <Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {(liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
+                          (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)
+                            ? 'Edit Bandwidth Limit'
+                            : 'Set Bandwidth Limit'}
+                        </div>
+                        <div className="font-mono-tabular text-[10.5px] text-slate-400">
+                          {(liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
+                          (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)
+                            ? `↓ ${formatKbpsRate(liveClient.limitDownKbps)} · ↑ ${formatKbpsRate(
+                                liveClient.limitUpKbps
+                              )}`
+                            : 'Cap download & upload speed'}
+                        </div>
+                      </div>
+                    </button>
+                  )}
+
+                  {onSetClientBlock &&
+                    (liveClient.blocked ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={policyBusy}
+                        onClick={() => {
+                          setActionMenu(null)
+                          void handleUnblock(liveClient)
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-emerald-500/10 disabled:opacity-50"
+                      >
+                        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                            Unblock Network Access
+                          </div>
+                          <div className="text-[10.5px] text-slate-400">
+                            Restore internet &amp; LAN connectivity
+                          </div>
+                        </div>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={disableBlacklistAdmin}
+                        onClick={() => {
+                          setActionMenu(null)
+                          setPolicyError(null)
+                          setBlockMode('wan')
+                          setBlockTarget(liveClient)
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <ShieldOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                            Block Network Access
+                          </div>
+                          <div className="text-[10.5px] text-slate-400">
+                            {disableBlacklistAdmin
+                              ? 'Protected (current admin device)'
+                              : 'Drop WAN internet or kick client'}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                </div>
+              )}
+
               {/* Group 3: Access & Security */}
               {(onTrustDevice || onUntrustDevice || onAddDhcpBlacklist || onRemoveDhcpBlacklist) && (
                 <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
@@ -2740,6 +3060,249 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           </div>
         )
       })()}
+
+      {/* Per-Client Bandwidth Limit Modal */}
+      {limitTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !policyBusy && setLimitTarget(null)}
+        >
+          <form
+            onSubmit={handleSaveLimit}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                  <Gauge className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Bandwidth Limit
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {getClientDisplayName(limitTarget)} ·{' '}
+                    <span className="font-mono-tabular">{limitTarget.mac}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={policyBusy}
+                onClick={() => setLimitTarget(null)}
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4">
+              <div className="mb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Quick Presets
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {RATE_PRESETS_MBPS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => {
+                      setDownMbpsInput(p.down > 0 ? String(p.down) : '')
+                      setUpMbpsInput(p.up > 0 ? String(p.up) : '')
+                    }}
+                    className="rounded-xl border border-slate-200/80 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-indigo-400 hover:text-indigo-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Download (Mbps)
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  step="0.5"
+                  placeholder="Unlimited"
+                  value={downMbpsInput}
+                  onChange={(e) => setDownMbpsInput(e.target.value)}
+                  className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Upload (Mbps)
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  step="0.5"
+                  placeholder="Unlimited"
+                  value={upMbpsInput}
+                  onChange={(e) => setUpMbpsInput(e.target.value)}
+                  className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+            </div>
+
+            <p className="mt-2.5 text-[11px] text-slate-400">
+              Policies are bound by MAC address and persist across DHCP renewals, firewall restarts, and router reboots.
+            </p>
+
+            {policyError && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{policyError}</span>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={policyBusy}
+                onClick={async () => {
+                  if (!onSetClientLimit) return
+                  setPolicyBusy(true)
+                  const res = await onSetClientLimit({
+                    client: limitTarget,
+                    limitDownKbps: 0,
+                    limitUpKbps: 0,
+                  })
+                  setPolicyBusy(false)
+                  if (res.ok) setLimitTarget(null)
+                  else setPolicyError(res.error || 'Failed to clear limit.')
+                }}
+                className="rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-900/5 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10"
+              >
+                Clear Limit
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={policyBusy}
+                  onClick={() => setLimitTarget(null)}
+                  className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={policyBusy}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-60"
+                >
+                  <Gauge className="h-3.5 w-3.5" />
+                  {policyBusy ? 'Applying...' : 'Apply Limit'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Confirm Block Client Modal */}
+      {blockTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !policyBusy && setBlockTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <ShieldOff className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Block Client Access?
+                </h4>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Restrict{' '}
+                  <strong className="text-slate-800 dark:text-slate-100">
+                    {getClientDisplayName(blockTarget)}
+                  </strong>{' '}
+                  (<span className="font-mono-tabular">{blockTarget.ip}</span> ·{' '}
+                  <span className="font-mono-tabular">{blockTarget.mac}</span>). Active connections
+                  will be terminated immediately.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-2 text-xs">
+              <label className="glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl p-3">
+                <input
+                  type="radio"
+                  name="blockMode"
+                  checked={blockMode === 'wan'}
+                  onChange={() => setBlockMode('wan')}
+                  className="mt-0.5 accent-rose-600"
+                />
+                <div>
+                  <div className="font-semibold text-slate-800 dark:text-slate-100">
+                    Block Internet (WAN Only)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Drops forwarded internet traffic by MAC/IP while keeping LAN visibility.
+                  </div>
+                </div>
+              </label>
+
+              <label className="glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl p-3">
+                <input
+                  type="radio"
+                  name="blockMode"
+                  checked={blockMode === 'full'}
+                  onChange={() => setBlockMode('full')}
+                  className="mt-0.5 accent-rose-600"
+                />
+                <div>
+                  <div className="font-semibold text-slate-800 dark:text-slate-100">
+                    Full Network &amp; Wi-Fi Disconnect
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Blocks WAN + router access and sends Wi-Fi deauth kick where supported.
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {policyError && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{policyError}</span>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={policyBusy}
+                onClick={() => setBlockTarget(null)}
+                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={policyBusy}
+                onClick={() => void handleConfirmBlock()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
+              >
+                <ShieldOff className="h-3.5 w-3.5" />
+                {policyBusy ? 'Blocking...' : 'Confirm Block'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Pin / Edit Static DHCP Lease Modal */}
       {pinModal && (
@@ -3198,7 +3761,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     Add DHCP MAC Rule
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Pre-register an offline MAC to Whitelist or Blacklist
+                    Pick a connected device or enter a MAC address manually
                   </p>
                 </div>
               </div>
@@ -3244,6 +3807,105 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
 
             <div className="mt-4 space-y-3 text-xs">
+              {clients.length > 0 && (() => {
+                const pickerClients = [...clients].sort((a, b) => {
+                  if (a.active !== b.active) return a.active ? -1 : 1
+                  return getClientDisplayName(a).localeCompare(getClientDisplayName(b), undefined, {
+                    sensitivity: 'base',
+                    numeric: true,
+                  })
+                })
+                const selectedMacUpper = manualAclModal.mac.trim().toUpperCase()
+                const matchedClient = pickerClients.find(
+                  (c) => c.mac.toUpperCase() === selectedMacUpper
+                )
+                const handleClearPickedDevice = () => {
+                  setAclError(null)
+                  setManualAclModal({
+                    ...manualAclModal,
+                    mac: '',
+                    ip: `${lanPrefixHint}.`,
+                    name: '',
+                  })
+                }
+                return (
+                  <div className="block">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="manual-acl-device-picker"
+                        className="font-semibold text-slate-600 dark:text-slate-300"
+                      >
+                        Pick from Connected Devices
+                      </label>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <select
+                        id="manual-acl-device-picker"
+                        value={matchedClient ? matchedClient.mac : ''}
+                        onChange={(e) => {
+                          const chosenMac = e.target.value
+                          if (!chosenMac) {
+                            handleClearPickedDevice()
+                            return
+                          }
+                          const chosen = pickerClients.find((c) => c.mac === chosenMac)
+                          if (!chosen) return
+                          setAclError(null)
+                          const suggestedName =
+                            chosen.staticLeaseName ||
+                            chosen.alias ||
+                            (chosen.hostname && chosen.hostname !== chosen.ip ? chosen.hostname : '')
+                          setManualAclModal({
+                            ...manualAclModal,
+                            mac: chosen.mac.toUpperCase(),
+                            ip: chosen.staticLeaseIp || chosen.ip || `${lanPrefixHint}.`,
+                            name: suggestedName,
+                          })
+                        }}
+                        className="w-full min-w-0 rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-slate-900/90 dark:text-slate-100"
+                      >
+                        <option value="">
+                          {matchedClient
+                            ? '— Clear selection (enter MAC manually) —'
+                            : '— Enter MAC manually or select a device —'}
+                        </option>
+                        {pickerClients.map((c) => {
+                          const label = getClientDisplayName(c)
+                          const statusTag = c.active ? 'Online' : 'Idle'
+                          const flags: string[] = []
+                          if (c.isCurrentAdmin) flags.push('This Device')
+                          if (isClientStatic(c)) flags.push('Static')
+                          if (isClientBlacklisted(c)) flags.push('Blacklisted')
+                          const disabledForBlacklist =
+                            manualAclModal.tab === 'blacklist' && Boolean(c.isCurrentAdmin)
+                          return (
+                            <option
+                              key={c.mac}
+                              value={c.mac}
+                              disabled={disabledForBlacklist}
+                            >
+                              [{statusTag}] {label} — {c.ip} ({c.mac})
+                              {flags.length > 0 ? ` · ${flags.join(', ')}` : ''}
+                            </option>
+                          )
+                        })}
+                      </select>
+                      {matchedClient && (
+                        <button
+                          type="button"
+                          onClick={handleClearPickedDevice}
+                          title="Cancel selected device & reset fields"
+                          aria-label="Clear selected device"
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white/85 text-slate-500 transition-colors hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:text-rose-300"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()}
+
               <label className="block">
                 <span className="font-semibold text-slate-600 dark:text-slate-300">MAC Address</span>
                 <input

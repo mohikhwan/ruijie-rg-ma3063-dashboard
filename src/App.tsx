@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   ArmMiniServer,
+  ClientBlockMode,
   DashboardSettings,
   DashboardSnapshot,
   DhcpAclMode,
@@ -32,6 +33,8 @@ import {
   removeDhcpBlacklist,
   saveClientDeviceMeta,
   saveSettings,
+  setClientBandwidthLimit,
+  setClientBlockPolicy,
   setDhcpAclMode,
   setNetworkInterfaceState,
   setSwitchPortState,
@@ -618,6 +621,57 @@ export const App: React.FC = () => {
     return true
   }
 
+  const handleSetClientLimit = async (payload: {
+    client: DhcpClient
+    limitDownKbps: number
+    limitUpKbps: number
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const label = payload.client.alias || payload.client.hostname
+    const res = await setClientBandwidthLimit(settingsRef.current, {
+      mac: payload.client.mac,
+      hostname: payload.client.hostname,
+      ip: payload.client.ip,
+      limitDownKbps: payload.limitDownKbps,
+      limitUpKbps: payload.limitUpKbps,
+    })
+    if (res.ok) {
+      const cleared = payload.limitDownKbps === 0 && payload.limitUpKbps === 0
+      showToast(
+        cleared
+          ? `Removed bandwidth limit for ${label}.`
+          : `Updated bandwidth limit for ${label}.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to update bandwidth limit.' }
+  }
+
+  const handleSetClientBlock = async (payload: {
+    client: DhcpClient
+    blocked: boolean
+    blockMode?: ClientBlockMode
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const label = payload.client.alias || payload.client.hostname
+    const res = await setClientBlockPolicy(settingsRef.current, {
+      mac: payload.client.mac,
+      hostname: payload.client.hostname,
+      ip: payload.client.ip,
+      blocked: payload.blocked,
+      blockMode: payload.blockMode,
+    })
+    if (res.ok) {
+      showToast(
+        payload.blocked
+          ? `Blocked ${label} (${payload.blockMode === 'full' ? 'Full Network' : 'Internet WAN'}).`
+          : `Unblocked ${label}.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to update client block status.' }
+  }
+
   const handleToggleSwitchPort = async (payload: {
     portId: number
     enabled: boolean
@@ -864,6 +918,8 @@ export const App: React.FC = () => {
                 onSaveDeviceMeta={handleSaveDeviceMeta}
                 onToggleSwitchPort={handleToggleSwitchPort}
                 onToggleInterface={handleToggleInterface}
+                onSetClientLimit={handleSetClientLimit}
+                onSetClientBlock={handleSetClientBlock}
               />
             )}
 
