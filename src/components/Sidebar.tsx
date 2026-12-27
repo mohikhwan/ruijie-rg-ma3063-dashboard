@@ -94,7 +94,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? [{ label: 'Ruijie Web', href: `${routerHostOnly}/`, icon: Terminal }]
       : [{ label: 'Terminal', href: `${routerHostOnly}:7681`, icon: Terminal }]),
     { label: 'LuCI Admin', href: `${baseRouter}/cgi-bin/luci/admin/status/overview`, icon: HardDrive },
-    { label: 'GitHub Repo', href: GITHUB_REPO_URL, icon: GitHubMark },
   ]
 
   const renderContent = (isCollapsed: boolean) => (
@@ -285,6 +284,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </a>
             )
           })}
+        </div>
+
+        {/* Project / GitHub Repo Link (separated from OpenWrt LuCI shortcuts) */}
+        <div
+          className={
+            isCollapsed
+              ? 'mx-2 mt-3 border-t border-slate-200/70 pt-3 dark:border-white/10'
+              : 'mt-4 border-t border-slate-200/70 pt-3 pb-1 dark:border-white/10'
+          }
+        >
+          {!isCollapsed && (
+            <div className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
+              Project
+            </div>
+          )}
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            title={isCollapsed ? 'GitHub Repo' : undefined}
+            aria-label="GitHub Repo"
+            className={`group flex items-center rounded-xl text-[12.5px] font-medium text-slate-500 transition-colors hover:bg-slate-900/[0.04] hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-200 ${
+              isCollapsed
+                ? 'mx-auto h-8 w-8 justify-center p-0'
+                : 'justify-between px-3 py-1.5'
+            }`}
+          >
+            <span className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-2.5'}`}>
+              <GitHubMark className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-sky-500" />
+              {!isCollapsed && <span className="truncate">GitHub Repo</span>}
+            </span>
+            {!isCollapsed && (
+              <ExternalLink className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
+            )}
+          </a>
         </div>
       </div>
 
