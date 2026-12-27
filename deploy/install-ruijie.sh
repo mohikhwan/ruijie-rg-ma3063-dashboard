@@ -22,6 +22,8 @@ scp ${SCP_OPTS} openwrt/agent/armlogin-agent.py openwrt/agent/armlogin-agent-ope
 scp ${SCP_OPTS} openwrt/www/favicon.ico "${TARGET}:/www/favicon.ico"
 scp ${SCP_OPTS} openwrt/www/cgi-bin/dashboard-api "${TARGET}:/www/cgi-bin/dashboard-api"
 scp ${SCP_OPTS} openwrt/usr/sbin/dashboard-alert-monitor "${TARGET}:/usr/sbin/dashboard-alert-monitor"
+scp ${SCP_OPTS} openwrt/usr/sbin/dashboard-schedule-runner "${TARGET}:/usr/sbin/dashboard-schedule-runner"
+scp ${SCP_OPTS} openwrt/etc/init.d/dashboard-schedules "${TARGET}:/etc/init.d/dashboard-schedules"
 scp ${SCP_OPTS} openwrt/usr/lib/lua/luci/controller/admin/dashboard.lua "${TARGET}:/usr/lib/lua/luci/controller/admin/dashboard.lua"
 scp ${SCP_OPTS} openwrt/usr/lib/lua/luci/view/dashboard/overview.htm "${TARGET}:/usr/lib/lua/luci/view/dashboard/overview.htm"
 
@@ -29,8 +31,9 @@ ssh ${SSH_OPTS} "${TARGET}" '[ -f /etc/dashboard/servers.json ]' || scp ${SCP_OP
 
 echo "4/4 Setting permissions & reloading LuCI + uhttpd..."
 ssh ${SSH_OPTS} "${TARGET}" '
-  chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
-  chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
+  chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-schedule-runner /etc/init.d/dashboard-schedules /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
+  chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-schedule-runner /etc/init.d/dashboard-schedules /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
+  /etc/init.d/dashboard-schedules enable >/dev/null 2>&1 || true
   rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
   /etc/init.d/uhttpd restart
   sync

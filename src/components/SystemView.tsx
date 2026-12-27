@@ -1,21 +1,42 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  CalendarClock,
+  Clock,
   Download,
   ExternalLink,
   HardDrive,
   Info,
+  Lightbulb,
+  LightbulbOff,
+  Moon,
   Power,
   RefreshCw,
+  Save,
+  ShieldCheck,
   TerminalSquare,
   Upload,
+  WifiOff,
   XCircle,
 } from 'lucide-react'
-import type { DashboardSnapshot, SystemLogEntry } from '../types/dashboard'
+import type {
+  DashboardSettings,
+  DashboardSnapshot,
+  RouterSchedulesConfig,
+  SystemLogEntry,
+  WifiScheduleBand,
+} from '../types/dashboard'
+import {
+  DEFAULT_ROUTER_SCHEDULES,
+  fetchRouterSchedules,
+  saveRouterSchedules,
+  setRouterLedState,
+} from '../services/api'
 
 interface SystemViewProps {
   snapshot: DashboardSnapshot
+  settings: DashboardSettings
   routerUrl: string
   searchQuery: string
   onReconnectWan?: () => Promise<void>
@@ -24,8 +45,35 @@ interface SystemViewProps {
   onImportBackup?: (backup: Record<string, unknown>) => Promise<void>
 }
 
+const WEEKDAYS = [
+  { id: 0, short: 'Sun', full: 'Sunday' },
+  { id: 1, short: 'Mon', full: 'Monday' },
+  { id: 2, short: 'Tue', full: 'Tuesday' },
+  { id: 3, short: 'Wed', full: 'Wednesday' },
+  { id: 4, short: 'Thu', full: 'Thursday' },
+  { id: 5, short: 'Fri', full: 'Friday' },
+  { id: 6, short: 'Sat', full: 'Saturday' },
+] as const
+
+const WIFI_BANDS: { id: WifiScheduleBand; label: string }[] = [
+  { id: '2.4G', label: 'Wi-Fi 2.4G' },
+  { id: '5G', label: 'Wi-Fi 5G' },
+  { id: 'guest', label: 'Guest' },
+]
+
+function summarizeDays(days: number[]): string {
+  if (days.length >= 7) return 'Every day'
+  if (days.length === 0) return 'No days selected'
+  const sorted = [...days].sort((a, b) => a - b)
+  if (sorted.length === 1) {
+    return `Every ${WEEKDAYS[sorted[0]]?.full ?? 'day'}`
+  }
+  return sorted.map((d) => WEEKDAYS[d]?.short ?? String(d)).join(', ')
+}
+
 export const SystemView: React.FC<SystemViewProps> = ({
   snapshot,
+  settings,
   routerUrl,
   searchQuery,
   onReconnectWan,
@@ -38,8 +86,80 @@ export const SystemView: React.FC<SystemViewProps> = ({
   const [busyAction, setBusyAction] = useState<'wan' | 'reboot' | null>(null)
   const [exporting, setExporting] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [schedules, setSchedules] = useState<RouterSchedulesConfig>(DEFAULT_ROUTER_SCHEDULES)
+  const [routerClock, setRouterClock] = useState<string>('')
+  const [ledOffLive, setLedOffLive] = useState<boolean>(false)
+  const [ledBusy, setLedBusy] = useState(false)
+  const [savingSchedules, setSavingSchedules] = useState(false)
+  const [scheduleNotice, setScheduleNotice] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const baseRouter = routerUrl.replace(/\/+$/, '')
+
+  useEffect(() => {
+    let active = true
+    void fetchRouterSchedules(settings).then((res) => {
+      if (!active) return
+      setSchedules(res.schedules)
+      setRouterClock(res.localTime)
+      setLedOffLive(res.ledOff)
+    })
+    return () => {
+      active = false
+    }
+  }, [settings])
+
+  const toggleDay = (section: 'reboot' | 'wifi', day: number) => {
+    setSchedules((prev) => {
+      const curr = prev[section].days
+      const exists = curr.includes(day)
+      const next = exists ? curr.filter((d) => d !== day) : [...curr, day].sort((a, b) => a - b)
+      if (next.length === 0) return prev
+      return {
+        ...prev,
+        [section]: { ...prev[section], days: next },
+      }
+    })
+  }
+
+  const toggleWifiBand = (band: WifiScheduleBand) => {
+    setSchedules((prev) => {
+      const curr = prev.wifi.bands
+      const exists = curr.includes(band)
+      const next = exists ? curr.filter((b) => b !== band) : [...curr, band]
+      if (next.length === 0) return prev
+      return {
+        ...prev,
+        wifi: { ...prev.wifi, bands: next },
+      }
+    })
+  }
+
+  const handleToggleLedNow = async () => {
+    setLedBusy(true)
+    setScheduleNotice(null)
+    const nextOff = !ledOffLive
+    const res = await setRouterLedState(settings, nextOff)
+    if (res.ok) {
+      setLedOffLive(nextOff)
+      setSchedules((prev) => ({ ...prev, led: { ...prev.led, manualOff: nextOff } }))
+      setScheduleNotice(nextOff ? 'Router LEDs turned OFF.' : 'Router LEDs restored ON.')
+    } else {
+      setScheduleNotice(res.error || 'Failed to toggle router LEDs.')
+    }
+    setLedBusy(false)
+  }
+
+  const handleSaveSchedules = async () => {
+    setSavingSchedules(true)
+    setScheduleNotice(null)
+    const res = await saveRouterSchedules(settings, schedules)
+    setScheduleNotice(
+      res.ok
+        ? 'Automation schedules saved & synced to OpenWrt cron.'
+        : res.error || 'Failed to save automation schedules.'
+    )
+    setSavingSchedules(false)
+  }
 
   const filteredProcesses = snapshot.processes.filter((proc) => {
     if (!searchQuery.trim()) return true
@@ -230,6 +350,348 @@ export const SystemView: React.FC<SystemViewProps> = ({
           </section>
         )}
       </div>
+
+      {/* Schedules & LED Control */}
+      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+              <CalendarClock className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                Schedules &amp; LED Control
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Native OpenWrt cron automation with anti-bootloop guard &amp; boot reconciliation
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/[0.04] px-3 py-1.5 text-xs text-slate-600 dark:bg-white/[0.06] dark:text-slate-300">
+              <Clock className="h-3.5 w-3.5 text-sky-500" />
+              Router Time:{' '}
+              <strong className="font-mono-tabular text-slate-900 dark:text-white">
+                {snapshot.system.localTime || routerClock || '—'}
+              </strong>
+            </span>
+            <button
+              type="button"
+              disabled={savingSchedules}
+              onClick={() => void handleSaveSchedules()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-60"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {savingSchedules ? 'Saving...' : 'Save Schedules'}
+            </button>
+          </div>
+        </div>
+
+        {scheduleNotice && (
+          <div className="mb-4 rounded-2xl bg-sky-500/10 px-3.5 py-2 text-xs font-medium text-sky-700 dark:text-sky-300">
+            {scheduleNotice}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {/* LED Control & Night Mode */}
+          <div className="glass-inset flex flex-col justify-between rounded-2xl p-4">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {ledOffLive ? (
+                    <LightbulbOff className="h-4.5 w-4.5 text-slate-400" />
+                  ) : (
+                    <Lightbulb className="h-4.5 w-4.5 text-amber-500" />
+                  )}
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    LED Control
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  disabled={ledBusy}
+                  onClick={() => void handleToggleLedNow()}
+                  className={`rounded-xl px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    ledOffLive
+                      ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950'
+                      : 'border border-amber-500/30 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
+                  }`}
+                >
+                  {ledBusy ? 'Switching...' : ledOffLive ? 'LEDs OFF (Turn On)' : 'LEDs ON (Turn Off)'}
+                </button>
+              </div>
+
+              <label className="mt-4 flex cursor-pointer items-center justify-between rounded-xl border border-slate-200/70 bg-white/60 px-3 py-2 text-xs font-medium text-slate-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <Moon className="h-3.5 w-3.5 text-indigo-500" />
+                  Night Mode Schedule
+                </span>
+                <input
+                  type="checkbox"
+                  checked={schedules.led.nightModeEnabled}
+                  onChange={(e) =>
+                    setSchedules((prev) => ({
+                      ...prev,
+                      led: { ...prev.led, nightModeEnabled: e.target.checked },
+                    }))
+                  }
+                  className="h-4 w-4 rounded accent-indigo-600"
+                />
+              </label>
+
+              <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+                <label className="block">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Lights Off
+                  </span>
+                  <input
+                    type="time"
+                    value={schedules.led.offTime}
+                    onChange={(e) =>
+                      setSchedules((prev) => ({
+                        ...prev,
+                        led: { ...prev.led, offTime: e.target.value },
+                      }))
+                    }
+                    className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-2.5 py-1.5 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Lights On
+                  </span>
+                  <input
+                    type="time"
+                    value={schedules.led.onTime}
+                    onChange={(e) =>
+                      setSchedules((prev) => ({
+                        ...prev,
+                        led: { ...prev.led, onTime: e.target.value },
+                      }))
+                    }
+                    className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-2.5 py-1.5 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <p className="mt-3 text-[11px] text-slate-400">
+              {schedules.led.nightModeEnabled
+                ? `Auto-dims LEDs daily from ${schedules.led.offTime} to ${schedules.led.onTime}.`
+                : 'Manual LED control active; enable Night Mode to auto-dim overnight.'}
+            </p>
+          </div>
+
+          {/* Scheduled Reboot */}
+          <div className="glass-inset flex flex-col justify-between rounded-2xl p-4">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Power className="h-4.5 w-4.5 text-rose-500" />
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Scheduled Reboot
+                  </h4>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={schedules.reboot.enabled}
+                    onChange={(e) =>
+                      setSchedules((prev) => ({
+                        ...prev,
+                        reboot: { ...prev.reboot, enabled: e.target.checked },
+                      }))
+                    }
+                    className="h-4 w-4 rounded accent-rose-600"
+                  />
+                  Enable
+                </label>
+              </div>
+
+              <div className="mt-3.5">
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-500 dark:text-slate-400">Days</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSchedules((prev) => ({
+                        ...prev,
+                        reboot: {
+                          ...prev.reboot,
+                          days: prev.reboot.days.length === 7 ? [0] : [0, 1, 2, 3, 4, 5, 6],
+                        },
+                      }))
+                    }
+                    className="font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                  >
+                    {schedules.reboot.days.length === 7 ? 'Weekly (Sun)' : 'Every Day'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {WEEKDAYS.map((d) => {
+                    const active = schedules.reboot.days.includes(d.id)
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => toggleDay('reboot', d.id)}
+                        className={`rounded-lg px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                          active
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-slate-900/[0.05] text-slate-500 hover:text-slate-800 dark:bg-white/[0.07] dark:text-slate-400'
+                        }`}
+                      >
+                        {d.short}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <label className="mt-3 block text-xs">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Reboot Time
+                </span>
+                <input
+                  type="time"
+                  value={schedules.reboot.time}
+                  onChange={(e) =>
+                    setSchedules((prev) => ({
+                      ...prev,
+                      reboot: { ...prev.reboot, time: e.target.value },
+                    }))
+                  }
+                  className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-2.5 py-1.5 text-xs outline-none focus:border-rose-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+            </div>
+
+            <div className="mt-3 space-y-1 text-[11px]">
+              <div className="font-medium text-slate-700 dark:text-slate-200">
+                {schedules.reboot.enabled
+                  ? `${summarizeDays(schedules.reboot.days)} at ${schedules.reboot.time}`
+                  : 'Scheduled reboot disabled'}
+              </div>
+              <div className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                <ShieldCheck className="h-3 w-3" />
+                Anti-bootloop guard active (skips if uptime &lt; 5m)
+              </div>
+            </div>
+          </div>
+
+          {/* Wi-Fi Night Schedule */}
+          <div className="glass-inset flex flex-col justify-between rounded-2xl p-4">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <WifiOff className="h-4.5 w-4.5 text-sky-500" />
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Wi-Fi Night Schedule
+                  </h4>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={schedules.wifi.enabled}
+                    onChange={(e) =>
+                      setSchedules((prev) => ({
+                        ...prev,
+                        wifi: { ...prev.wifi, enabled: e.target.checked },
+                      }))
+                    }
+                    className="h-4 w-4 rounded accent-sky-600"
+                  />
+                  Enable
+                </label>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {WIFI_BANDS.map((b) => {
+                  const active = schedules.wifi.bands.includes(b.id)
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => toggleWifiBand(b.id)}
+                      className={`rounded-lg px-2.5 py-1 text-[10.5px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-900/[0.05] text-slate-500 hover:text-slate-800 dark:bg-white/[0.07] dark:text-slate-400'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap gap-1">
+                {WEEKDAYS.map((d) => {
+                  const active = schedules.wifi.days.includes(d.id)
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => toggleDay('wifi', d.id)}
+                      className={`rounded-lg px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-900/[0.05] text-slate-500 hover:text-slate-800 dark:bg-white/[0.07] dark:text-slate-400'
+                      }`}
+                    >
+                      {d.short}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+                <label className="block">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Sleep (Off)
+                  </span>
+                  <input
+                    type="time"
+                    value={schedules.wifi.offTime}
+                    onChange={(e) =>
+                      setSchedules((prev) => ({
+                        ...prev,
+                        wifi: { ...prev.wifi, offTime: e.target.value },
+                      }))
+                    }
+                    className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-2.5 py-1.5 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Wake (On)
+                  </span>
+                  <input
+                    type="time"
+                    value={schedules.wifi.onTime}
+                    onChange={(e) =>
+                      setSchedules((prev) => ({
+                        ...prev,
+                        wifi: { ...prev.wifi, onTime: e.target.value },
+                      }))
+                    }
+                    className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-2.5 py-1.5 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="mt-3 flex items-start gap-1.5 rounded-xl bg-amber-500/10 px-2.5 py-2 text-[10.5px] text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                Wireless clients lose dashboard access during Wi-Fi off-hours; wired LAN &amp; WAN stay active.
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Storage Mounts */}
       <section className="glass-panel rounded-3xl p-5 sm:p-6">

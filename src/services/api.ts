@@ -4,6 +4,8 @@ import type {
   DashboardSettings,
   DashboardSnapshot,
   IpCamera,
+  RouterSchedulesConfig,
+  RouterSchedulesResponse,
 } from '../types/dashboard'
 import {
   DEFAULT_SETTINGS,
@@ -378,6 +380,102 @@ export async function rebootRouterDevice(
     return { ok: false, message: `Failed (HTTP ${res.status})` }
   } catch {
     return { ok: false, message: 'Unable to reach router API.' }
+  }
+}
+
+export const DEFAULT_ROUTER_SCHEDULES: RouterSchedulesConfig = {
+  reboot: {
+    enabled: false,
+    days: [0],
+    time: '03:30',
+  },
+  led: {
+    manualOff: false,
+    nightModeEnabled: false,
+    offTime: '22:00',
+    onTime: '06:00',
+  },
+  wifi: {
+    enabled: false,
+    bands: ['2.4G', '5G'],
+    days: [0, 1, 2, 3, 4, 5, 6],
+    offTime: '00:00',
+    onTime: '06:00',
+  },
+}
+
+export async function fetchRouterSchedules(
+  settings: DashboardSettings
+): Promise<RouterSchedulesResponse> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=get_schedules`,
+      { headers: { Accept: 'application/json' } },
+      4500
+    )
+    if (!res.ok) {
+      return { schedules: DEFAULT_ROUTER_SCHEDULES, localTime: '', ledOff: false, ledCount: 0 }
+    }
+    const data = (await res.json()) as Partial<RouterSchedulesResponse>
+    return {
+      schedules: {
+        reboot: { ...DEFAULT_ROUTER_SCHEDULES.reboot, ...(data.schedules?.reboot || {}) },
+        led: { ...DEFAULT_ROUTER_SCHEDULES.led, ...(data.schedules?.led || {}) },
+        wifi: { ...DEFAULT_ROUTER_SCHEDULES.wifi, ...(data.schedules?.wifi || {}) },
+      },
+      localTime: data.localTime || '',
+      ledOff: Boolean(data.ledOff),
+      ledCount: Number(data.ledCount || 0),
+    }
+  } catch {
+    return { schedules: DEFAULT_ROUTER_SCHEDULES, localTime: '', ledOff: false, ledCount: 0 }
+  }
+}
+
+export async function saveRouterSchedules(
+  settings: DashboardSettings,
+  schedules: RouterSchedulesConfig
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=save_schedules`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(schedules),
+      },
+      6000
+    )
+    const data = (await res.json()) as { ok?: boolean; error?: string }
+    if (res.ok && data.ok) return { ok: true }
+    return { ok: false, error: data.error || `Failed to save schedules (HTTP ${res.status})` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function setRouterLedState(
+  settings: DashboardSettings,
+  off: boolean
+): Promise<{ ok: boolean; ledOff?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_led`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ off }),
+      },
+      5000
+    )
+    const data = (await res.json()) as { ok?: boolean; ledOff?: boolean; error?: string }
+    if (res.ok && data.ok) return { ok: true, ledOff: Boolean(data.ledOff) }
+    return { ok: false, error: data.error || `Failed to toggle LED (HTTP ${res.status})` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
   }
 }
 

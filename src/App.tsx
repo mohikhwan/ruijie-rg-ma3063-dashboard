@@ -644,6 +644,7 @@ export const App: React.FC = () => {
             {section === 'system' && (
               <SystemView
                 snapshot={snapshot}
+                settings={settings}
                 routerUrl={settings.routerUrl}
                 searchQuery={searchQuery}
                 onReconnectWan={handleReconnectWan}

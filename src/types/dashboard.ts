@@ -280,6 +280,36 @@ export interface AlertConfig {
   notifyIspDegraded: boolean
 }
 
+export type WifiScheduleBand = '2.4G' | '5G' | 'guest'
+
+export interface RouterSchedulesConfig {
+  reboot: {
+    enabled: boolean
+    days: number[]
+    time: string
+  }
+  led: {
+    manualOff: boolean
+    nightModeEnabled: boolean
+    offTime: string
+    onTime: string
+  }
+  wifi: {
+    enabled: boolean
+    bands: WifiScheduleBand[]
+    days: number[]
+    offTime: string
+    onTime: string
+  }
+}
+
+export interface RouterSchedulesResponse {
+  schedules: RouterSchedulesConfig
+  localTime: string
+  ledOff: boolean
+  ledCount: number
+}
+
 export interface DashboardSettings {
   routerUrl: string
   pollIntervalMs: number
