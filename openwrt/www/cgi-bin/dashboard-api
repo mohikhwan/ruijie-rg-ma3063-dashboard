@@ -2700,6 +2700,14 @@ end
 if action == "cancel_speedtest" then
 	write_file(CFG.SPEEDTEST_CANCEL_FILE, "1\n")
 	local running, pid = is_speedtest_running()
+	local pids_raw = read_file("/tmp/dashboard-speedtest.pids") or ""
+	for wpid_s in pids_raw:gmatch("(%d+)") do
+		local wpid = tonumber(wpid_s)
+		if wpid and wpid > 1 then
+			os.execute(string.format("for p in /proc/[0-9]*/stat; do pp=$(awk '{print $4}' \"$p\" 2>/dev/null); if [ \"$pp\" = \"%d\" ]; then cp=${p#/proc/}; kill -TERM \"${cp%%/stat}\" 2>/dev/null; fi; done; kill -TERM %d 2>/dev/null", wpid, wpid))
+		end
+	end
+	os.remove("/tmp/dashboard-speedtest.pids")
 	if running and pid then
 		-- Terminate child curl/dd/ping processes and runner cleanly
 		os.execute(string.format("for p in /proc/[0-9]*/stat; do pp=$(awk '{print $4}' \"$p\" 2>/dev/null); if [ \"$pp\" = \"%d\" ]; then cp=${p#/proc/}; kill -TERM \"${cp%%/stat}\" 2>/dev/null; fi; done; kill -TERM %d 2>/dev/null", pid, pid))

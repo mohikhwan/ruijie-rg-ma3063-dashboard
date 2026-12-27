@@ -51,6 +51,7 @@ export interface SpeedtestHistoryItem {
   jitterMs: number
   server: string
   protocol?: 'https' | 'http'
+  streams?: number
 }
 
 export interface SpeedtestStatus {
@@ -64,6 +65,7 @@ export interface SpeedtestStatus {
   jitterMs: number
   server: string
   protocol?: 'https' | 'http'
+  streams?: number
   testedAt: string
   error?: string
   history: SpeedtestHistoryItem[]

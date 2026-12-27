@@ -1,13 +1,16 @@
 #!/usr/bin/lua
 -- Ruijie RG-MA3063 On-Demand WAN Speedtest Runner (OpenWrt 15.05.1 / Lua 5.1)
--- Streams directly via stock ping + curl + dd with zero RAM / /tmp buffering.
+-- Multi-stream parallel curl + dd runner with zero RAM / /tmp payload buffering,
+-- /proc/uptime monotonic timing, live WAN /proc/net/dev progress, and clean cancellation.
 
 local cjson = require("cjson")
 pcall(function() cjson.encode_empty_table_as_object(false) end)
 
 local LOCK_FILE = "/tmp/dashboard-speedtest.lock"
+local PIDS_FILE = "/tmp/dashboard-speedtest.pids"
 local STATE_FILE = "/tmp/dashboard-speedtest.json"
 local CANCEL_FILE = "/tmp/dashboard-speedtest.cancel"
+local WORKER_PREFIX = "/tmp/dashboard-st-w"
 local HISTORY_FILE = "/etc/dashboard/speedtest-history.json"
 local MAX_HISTORY = 12
 
@@ -75,6 +78,30 @@ local function is_pid_alive(pid)
 	return file_exists("/proc/" .. tostring(pid) .. "/stat")
 end
 
+local function read_uptime_sec()
+	local raw = read_file("/proc/uptime") or ""
+	local up = tonumber(raw:match("^([0-9%.]+)"))
+	return up or os.time()
+end
+
+local function detect_wan_dev()
+	local route = run_cmd("ip route show default 2>/dev/null | head -n 1")
+	local dev = route:match("dev%s+([%w_%-%.]+)")
+	return dev or "pppoe-wan"
+end
+
+local function read_dev_bytes(dev)
+	local raw = read_file("/proc/net/dev") or ""
+	local pat = "^%s*" .. dev:gsub("([%-%.%+])", "%%%1") .. ":%s*(%d+)%s+%d+%s+%d+%s+%d+%s+%d+%s+%d+%s+%d+%s+%d+%s+(%d+)"
+	for line in raw:gmatch("[^\r\n]+") do
+		local rx, tx = line:match(pat)
+		if rx and tx then
+			return tonumber(rx) or 0, tonumber(tx) or 0
+		end
+	end
+	return nil, nil
+end
+
 local function round2(n)
 	return tonumber(string.format("%.2f", tonumber(n) or 0)) or 0
 end
@@ -87,6 +114,25 @@ local function is_cancelled()
 	return file_exists(CANCEL_FILE)
 end
 
+local function cleanup_workers()
+	local raw = read_file(PIDS_FILE)
+	if raw and raw ~= "" then
+		for pid_s in raw:gmatch("(%d+)") do
+			local pid = tonumber(pid_s)
+			if pid and pid > 1 then
+				os.execute(string.format(
+					"for p in /proc/[0-9]*/stat; do pp=$(awk '{print $4}' \"$p\" 2>/dev/null); if [ \"$pp\" = \"%d\" ]; then cp=${p#/proc/}; kill -TERM \"${cp%%/stat}\" 2>/dev/null; fi; done; kill -TERM %d 2>/dev/null",
+					pid, pid
+				))
+			end
+		end
+	end
+	os.remove(PIDS_FILE)
+	for i = 1, 8 do
+		os.remove(WORKER_PREFIX .. tostring(i) .. ".out")
+	end
+end
+
 -- Check lock to prevent concurrent tests
 local existing_pid = tonumber(trim(read_file(LOCK_FILE) or ""))
 local my_pid = get_self_pid()
@@ -95,6 +141,7 @@ if existing_pid and existing_pid ~= my_pid and is_pid_alive(existing_pid) then
 end
 
 os.remove(CANCEL_FILE)
+cleanup_workers()
 if my_pid then
 	write_file(LOCK_FILE, tostring(my_pid) .. "\n")
 end
@@ -102,6 +149,7 @@ end
 local protocol = (arg[1] == "http") and "http" or "https"
 local base_url = protocol .. "://speed.cloudflare.com"
 local server_label = "Cloudflare Edge"
+local wan_dev = detect_wan_dev()
 local started_at = os.time()
 
 local state = {
@@ -115,6 +163,7 @@ local state = {
 	jitterMs = 0,
 	server = server_label,
 	protocol = protocol,
+	streams = 4,
 	testedAt = "",
 	error = "",
 }
@@ -125,6 +174,7 @@ local function save_state()
 end
 
 local function finish_cancelled()
+	cleanup_workers()
 	state.status = "cancelled"
 	state.phase = "cancelled"
 	state.error = ""
@@ -135,6 +185,7 @@ local function finish_cancelled()
 end
 
 local function finish_error(msg)
+	cleanup_workers()
 	state.status = "error"
 	state.phase = "error"
 	state.error = tostring(msg or "Speedtest failed")
@@ -144,15 +195,102 @@ local function finish_error(msg)
 end
 
 local function parse_curl_metrics(out)
-	local spd_s, sz_s, tm_s = out:match("([0-9%.]+)%s+([0-9%.]+)%s+([0-9%.]+)")
+	local spd_s, sz_s, tm_s, code_s = out:match("([0-9%.]+)%s+([0-9%.]+)%s+([0-9%.]+)%s*(%d*)")
 	local speed_bps = tonumber(spd_s) or 0
 	local size_bytes = tonumber(sz_s) or 0
 	local total_sec = tonumber(tm_s) or 0
+	local http_code = tonumber(code_s) or 0
 	if speed_bps <= 0 and size_bytes > 0 and total_sec > 0 then
 		speed_bps = size_bytes / total_sec
 	end
 	local mbps = (speed_bps * 8.0) / 1000000.0
-	return round2(mbps), size_bytes, total_sec
+	return round2(mbps), size_bytes, total_sec, http_code
+end
+
+local function run_parallel_stage(cmds, live_field)
+	cleanup_workers()
+	local pids = {}
+	local t0 = read_uptime_sec()
+	local rx0, tx0 = read_dev_bytes(wan_dev)
+
+	for i, cmd in ipairs(cmds) do
+		local out_file = WORKER_PREFIX .. tostring(i) .. ".out"
+		local full = "(" .. cmd .. " > " .. shell_quote(out_file) .. " 2>/dev/null) & echo $!"
+		local pid = tonumber(run_cmd(full))
+		if pid and pid > 1 then
+			pids[#pids + 1] = pid
+		end
+	end
+
+	if #pids > 0 then
+		local pid_lines = {}
+		for _, p in ipairs(pids) do pid_lines[#pid_lines + 1] = tostring(p) end
+		write_file(PIDS_FILE, table.concat(pid_lines, "\n") .. "\n")
+	end
+
+	-- Poll until all parallel workers finish (or cancelled), updating live speed via WAN byte delta
+	while true do
+		if is_cancelled() then
+			finish_cancelled()
+		end
+		local alive = 0
+		for _, p in ipairs(pids) do
+			if is_pid_alive(p) then
+				alive = alive + 1
+			end
+		end
+		local now_u = read_uptime_sec()
+		local dt = now_u - t0
+		if dt >= 0.6 and rx0 and tx0 then
+			local rx1, tx1 = read_dev_bytes(wan_dev)
+			if rx1 and tx1 then
+				local delta = (live_field == "downloadMbps") and (rx1 - rx0) or (tx1 - tx0)
+				if delta > 0 then
+					state[live_field] = round2((delta * 8.0) / (dt * 1000000.0))
+					save_state()
+				end
+			end
+		end
+		if alive == 0 or dt > 16 then
+			break
+		end
+		os.execute("sleep 1")
+	end
+
+	local t1 = read_uptime_sec()
+	local elapsed = math.max(0.2, t1 - t0)
+	local total_bytes = 0
+	local sum_speed_mbps = 0
+	local valid_workers = 0
+
+	for i = 1, #cmds do
+		local raw = trim(read_file(WORKER_PREFIX .. tostring(i) .. ".out") or "")
+		local w_mbps, w_bytes = parse_curl_metrics(raw)
+		if w_bytes > 0 then
+			total_bytes = total_bytes + w_bytes
+			sum_speed_mbps = sum_speed_mbps + w_mbps
+			valid_workers = valid_workers + 1
+		end
+	end
+
+	cleanup_workers()
+
+	if total_bytes <= 0 then
+		return 0, 0
+	end
+
+	-- Aggregate throughput = total payload bytes across all streams / wall-clock duration
+	local wall_mbps = round2((total_bytes * 8.0) / (elapsed * 1000000.0))
+	-- If workers finished with slight skew, cap by sum of per-stream averages so slow stragglers don't under-report
+	if valid_workers > 1 and sum_speed_mbps > wall_mbps and (sum_speed_mbps / math.max(wall_mbps, 0.1)) <= 1.35 then
+		return round2((wall_mbps + sum_speed_mbps) / 2.0), total_bytes
+	end
+	return wall_mbps, total_bytes
+end
+
+-- Check curl availability before starting
+if run_cmd("which curl 2>/dev/null") == "" then
+	finish_error("curl is not installed on the router")
 end
 
 -- Phase 1: Latency & Jitter (4-packet ICMP ping)
@@ -163,7 +301,6 @@ if is_cancelled() then finish_cancelled() end
 local loss = tonumber(ping_out:match("(%d+)%%%s+packet loss")) or 100
 local min_s, avg_s, max_s = ping_out:match("round%-trip min/avg/max = ([0-9%.]+)/([0-9%.]+)/([0-9%.]+)")
 if loss >= 100 or not avg_s then
-	-- Secondary fallback check before declaring WAN offline
 	local fallback_ping = run_cmd("ping -c 2 -W 1 8.8.8.8 2>/dev/null")
 	min_s, avg_s, max_s = fallback_ping:match("round%-trip min/avg/max = ([0-9%.]+)/([0-9%.]+)/([0-9%.]+)")
 	if not avg_s then
@@ -177,68 +314,87 @@ local max_ms = tonumber(max_s) or 0
 state.pingMs = round1(avg_ms)
 state.jitterMs = round1(max_ms >= min_ms and (max_ms - min_ms) or 0)
 
--- Phase 2: Adaptive Streaming Download (streams directly to /dev/null)
+-- Phase 2: Adaptive Multi-Stream Download (parallel streams to /dev/null)
 state.phase = "download"
 save_state()
 
-local warmup_url = base_url .. "/__down?bytes=2000000"
-local warmup_cmd = string.format(
-	"curl -k -o /dev/null -sS --connect-timeout 5 --max-time 6 -w '%%{speed_download} %%{size_download} %%{time_total}' %s 2>/dev/null",
-	shell_quote(warmup_url)
-)
-local warmup_out = run_cmd(warmup_cmd)
+local function run_warmup(proto_try)
+	local url = proto_try .. "://speed.cloudflare.com/__down?bytes=2000000"
+	local cmd = string.format(
+		"curl -k -o /dev/null -sS --connect-timeout 5 --max-time 6 -w '%%{speed_download} %%{size_download} %%{time_total} %%{http_code}' %s 2>/dev/null",
+		shell_quote(url)
+	)
+	return parse_curl_metrics(run_cmd(cmd))
+end
+
+local est_mbps, warmup_bytes, _, warmup_code = run_warmup(protocol)
 if is_cancelled() then finish_cancelled() end
 
-local est_mbps, warmup_bytes = parse_curl_metrics(warmup_out)
+-- If plain HTTP is redirected (301/302) or blocked by ISP/edge, fall back transparently to HTTPS
+if protocol == "http" and (warmup_bytes < 500000 or (warmup_code >= 300 and warmup_code < 400)) then
+	protocol = "https"
+	base_url = "https://speed.cloudflare.com"
+	state.protocol = protocol
+	est_mbps, warmup_bytes, _, warmup_code = run_warmup(protocol)
+	if is_cancelled() then finish_cancelled() end
+end
+
 if warmup_bytes <= 0 then
 	finish_error("Download probe failed (check WAN connection or TLS/HTTP reachability)")
 end
 
+-- Choose stream count & per-stream payload adaptively
+local streams = 4
+local dl_bytes = 50000000 -- 50 MB per stream (200 MB aggregate ceiling, 10s max)
+if est_mbps < 15 then
+	streams = 2
+	dl_bytes = 10000000
+elseif est_mbps < 40 then
+	streams = 4
+	dl_bytes = 25000000
+end
+state.streams = streams
 state.downloadMbps = est_mbps
 save_state()
 
--- Choose payload size adaptively based on estimated speed
-local dl_bytes = 25000000
-if est_mbps < 30 then
-	dl_bytes = 10000000
-elseif est_mbps >= 120 then
-	dl_bytes = 50000000
+local dl_cmds = {}
+local dl_url = base_url .. "/__down?bytes=" .. tostring(dl_bytes)
+for i = 1, streams do
+	dl_cmds[i] = string.format(
+		"curl -k -o /dev/null -sS --connect-timeout 5 --max-time 10 -w '%%{speed_download} %%{size_download} %%{time_total} %%{http_code}' %s",
+		shell_quote(dl_url)
+	)
 end
 
-local dl_url = base_url .. "/__down?bytes=" .. tostring(dl_bytes)
-local dl_cmd = string.format(
-	"curl -k -o /dev/null -sS --connect-timeout 5 --max-time 12 -w '%%{speed_download} %%{size_download} %%{time_total}' %s 2>/dev/null",
-	shell_quote(dl_url)
-)
-local dl_out = run_cmd(dl_cmd)
+local dl_mbps, dl_transferred = run_parallel_stage(dl_cmds, "downloadMbps")
 if is_cancelled() then finish_cancelled() end
-
-local dl_mbps, dl_transferred = parse_curl_metrics(dl_out)
 if dl_transferred > 0 and dl_mbps > 0 then
 	state.downloadMbps = dl_mbps
 end
 
--- Phase 3: Adaptive Streaming Upload (streams from /dev/zero, zero RAM/disk buffering)
+-- Phase 3: Adaptive Multi-Stream Upload (parallel dd /dev/zero -> curl POST, zero RAM buffering)
 state.phase = "upload"
 save_state()
 
-local ul_blocks = 160 -- ~10 MB (bs=65536)
-if state.downloadMbps < 30 then
-	ul_blocks = 80 -- ~5 MB
+local ul_blocks = 240 -- ~15 MB per stream (60 MB total across 4 streams)
+if state.downloadMbps < 20 then
+	ul_blocks = 64 -- ~4 MB per stream
 elseif state.downloadMbps >= 120 then
-	ul_blocks = 320 -- ~20 MB
+	ul_blocks = 400 -- ~25 MB per stream (100 MB total across 4 streams)
 end
 
+local ul_cmds = {}
 local ul_url = base_url .. "/__up"
-local ul_cmd = string.format(
-	"dd if=/dev/zero bs=65536 count=%d 2>/dev/null | curl -k -X POST --data-binary @- -o /dev/null -sS --connect-timeout 5 --max-time 12 -w '%%{speed_upload} %%{size_upload} %%{time_total}' %s 2>/dev/null",
-	ul_blocks,
-	shell_quote(ul_url)
-)
-local ul_out = run_cmd(ul_cmd)
-if is_cancelled() then finish_cancelled() end
+for i = 1, streams do
+	ul_cmds[i] = string.format(
+		"dd if=/dev/zero bs=65536 count=%d 2>/dev/null | curl -k -X POST --data-binary @- -o /dev/null -sS --connect-timeout 5 --max-time 10 -w '%%{speed_upload} %%{size_upload} %%{time_total} %%{http_code}' %s",
+		ul_blocks,
+		shell_quote(ul_url)
+	)
+end
 
-local ul_mbps, ul_transferred = parse_curl_metrics(ul_out)
+local ul_mbps, ul_transferred = run_parallel_stage(ul_cmds, "uploadMbps")
+if is_cancelled() then finish_cancelled() end
 if ul_transferred <= 0 and ul_mbps <= 0 then
 	finish_error("Upload test failed or timed out")
 end
@@ -262,6 +418,7 @@ table.insert(history, 1, {
 	jitterMs = state.jitterMs,
 	server = state.server,
 	protocol = state.protocol,
+	streams = state.streams,
 })
 while #history > MAX_HISTORY do
 	table.remove(history)
