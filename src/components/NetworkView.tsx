@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Ban,
   Cable,
   CheckCircle2,
@@ -15,6 +16,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Power,
   Radio,
   RotateCcw,
   Shield,
@@ -22,6 +24,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Users,
   Wifi,
   X,
 } from 'lucide-react'
@@ -32,6 +35,7 @@ import type {
   DhcpBlacklistEntry,
   DhcpClient,
   StaticDhcpLease,
+  SwitchPortInfo,
   TelemetryPoint,
 } from '../types/dashboard'
 import type { SaveDeviceMetaPayload } from '../services/api'
@@ -79,9 +83,28 @@ interface NetworkViewProps {
     includeIdle?: boolean
   }) => Promise<{ ok: boolean; added?: number; error?: string }>
   onSaveDeviceMeta?: (payload: SaveDeviceMetaPayload) => Promise<boolean>
+  onToggleSwitchPort?: (payload: {
+    portId: number
+    enabled: boolean
+  }) => Promise<{ ok: boolean; error?: string }>
+  onToggleInterface?: (payload: {
+    id: string
+    enabled: boolean
+  }) => Promise<{ ok: boolean; error?: string }>
 }
 
 type ClientFilter = 'all' | 'online' | 'static' | 'blacklisted' | 'untrusted' | '5G' | '2.4G' | 'lan'
+type NetworkTab = 'clients' | 'isp' | 'interfaces'
+type ClientSortKey = 'device' | 'ip' | 'connection' | 'signal' | 'uptime' | 'lease' | 'status'
+type SortDir = 'asc' | 'desc'
+
+interface PowerConfirmState {
+  kind: 'port' | 'interface'
+  id: string | number
+  label: string
+  targetEnabled: boolean
+  warning: string
+}
 
 interface PinModalState {
   mac: string
@@ -190,11 +213,68 @@ function getConnectionBadge(client: DhcpClient): {
   }
 }
 
+const Rj45PortIcon: React.FC<{
+  connected: boolean
+  disabled?: boolean
+  speedMbps?: number
+  size?: 'sm' | 'md'
+}> = ({ connected, disabled = false, speedMbps = 0, size = 'md' }) => {
+  const tone = disabled
+    ? 'text-rose-500 dark:text-rose-400'
+    : connected
+    ? speedMbps >= 1000
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : speedMbps > 0
+      ? 'text-violet-600 dark:text-violet-400'
+      : 'text-sky-600 dark:text-sky-400'
+    : 'text-slate-400 dark:text-slate-500'
+
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      className={`${size === 'sm' ? 'h-3.5 w-3.5' : 'h-6 w-6'} ${tone}`}
+      aria-hidden="true"
+    >
+      <path d="M9 4h6v2h2.5c.83 0 1.5.67 1.5 1.5v11c0 .83-.67 1.5-1.5 1.5h-11c-.83 0-1.5-.67-1.5-1.5v-11C5 6.67 5.67 6 6.5 6H9V4z" />
+    </svg>
+  )
+}
+
+function ipv4ToSortNumber(ip: string): number {
+  const parts = ip.split('.').map((p) => Number(p))
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return 0
+  return ((parts[0] * 256 + parts[1]) * 256 + parts[2]) * 256 + parts[3]
+}
+
+function connectionSortRank(c: DhcpClient): number {
+  if (c.connectionType === 'wifi') {
+    const band = (c.band || '').toLowerCase()
+    if (band.includes('5')) return 1
+    if (band.includes('2.4')) return 2
+    return 3
+  }
+  if (c.connectionType === 'lan') {
+    const speed = c.linkSpeedMbps ?? 0
+    if (speed >= 1000) return 4
+    if (speed > 0) return 5
+    return 6
+  }
+  return 7
+}
+
 function rssiTone(rssi?: number): string {
   if (rssi === undefined) return 'text-slate-400'
   if (rssi >= -60) return 'text-emerald-600 dark:text-emerald-400'
   if (rssi >= -72) return 'text-amber-600 dark:text-amber-400'
   return 'text-rose-600 dark:text-rose-400'
+}
+
+function formatPackets(pkts?: number): string {
+  if (!pkts || pkts <= 0) return ''
+  if (pkts >= 1_000_000) return `${(pkts / 1_000_000).toFixed(2)}M Pkts`
+  if (pkts >= 1_000) return `${(pkts / 1_000).toFixed(1)}K Pkts`
+  return `${pkts} Pkts`
 }
 
 export const NetworkView: React.FC<NetworkViewProps> = ({
@@ -211,8 +291,15 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   onRemoveDhcpBlacklist,
   onWhitelistAllClients,
   onSaveDeviceMeta,
+  onToggleSwitchPort,
+  onToggleInterface,
 }) => {
+  const [networkTab, setNetworkTab] = useState<NetworkTab>('clients')
   const [clientFilter, setClientFilter] = useState<ClientFilter>('all')
+  const [sortKey, setSortKey] = useState<ClientSortKey | null>(null)
+  const [sortDir, setSortDir] = useState<SortDir>('asc')
+  const [powerBusyKey, setPowerBusyKey] = useState<string | null>(null)
+  const [powerConfirm, setPowerConfirm] = useState<PowerConfirmState | null>(null)
   const [trustingAll, setTrustingAll] = useState(false)
   const [editingClient, setEditingClient] = useState<DhcpClient | null>(null)
   const [aliasInput, setAliasInput] = useState('')
@@ -359,6 +446,158 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     )
   })
 
+  const handleToggleSort = (key: ClientSortKey) => {
+    if (sortKey !== key) {
+      setSortKey(key)
+      setSortDir(key === 'signal' || key === 'uptime' || key === 'status' ? 'desc' : 'asc')
+      return
+    }
+    if (sortDir === 'asc') {
+      setSortDir('desc')
+    } else if (sortDir === 'desc') {
+      setSortKey(null)
+    }
+  }
+
+  const sortedClients = (() => {
+    if (!sortKey) return filteredClients
+    const factor = sortDir === 'asc' ? 1 : -1
+    return [...filteredClients].sort((a, b) => {
+      let cmp = 0
+      switch (sortKey) {
+        case 'device':
+          cmp = getClientDisplayName(a).localeCompare(getClientDisplayName(b), undefined, {
+            sensitivity: 'base',
+            numeric: true,
+          })
+          break
+        case 'ip':
+          cmp = ipv4ToSortNumber(a.ip) - ipv4ToSortNumber(b.ip)
+          break
+        case 'connection': {
+          cmp = connectionSortRank(a) - connectionSortRank(b)
+          if (cmp === 0) cmp = (a.port ?? 0) - (b.port ?? 0)
+          break
+        }
+        case 'signal': {
+          const sa = a.linkSpeedMbps ?? (a.rssi !== undefined ? 100 + a.rssi : -1)
+          const sb = b.linkSpeedMbps ?? (b.rssi !== undefined ? 100 + b.rssi : -1)
+          cmp = sa - sb
+          break
+        }
+        case 'uptime': {
+          const ua = a.active ? a.uptimeSeconds ?? 0 : -(a.inactiveSeconds ?? 1)
+          const ub = b.active ? b.uptimeSeconds ?? 0 : -(b.inactiveSeconds ?? 1)
+          cmp = ua - ub
+          break
+        }
+        case 'lease': {
+          const rank = (c: DhcpClient) => (isClientBlacklisted(c) ? 2 : isClientStatic(c) ? 0 : 1)
+          cmp = rank(a) - rank(b)
+          break
+        }
+        case 'status':
+          cmp = (a.active ? 1 : 0) - (b.active ? 1 : 0)
+          break
+      }
+      if (cmp === 0) {
+        return ipv4ToSortNumber(a.ip) - ipv4ToSortNumber(b.ip)
+      }
+      return cmp * factor
+    })
+  })()
+
+  const renderSortButton = (label: string, key: ClientSortKey) => {
+    const active = sortKey === key
+    return (
+      <button
+        type="button"
+        onClick={() => handleToggleSort(key)}
+        className={`inline-flex items-center gap-1 uppercase tracking-wider transition-colors ${
+          active
+            ? 'text-sky-600 dark:text-sky-400'
+            : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+        }`}
+      >
+        <span>{label}</span>
+        {active ? (
+          sortDir === 'asc' ? (
+            <ArrowUp className="h-3 w-3" />
+          ) : (
+            <ArrowDown className="h-3 w-3" />
+          )
+        ) : (
+          <ArrowUpDown className="h-3 w-3 opacity-55" />
+        )}
+      </button>
+    )
+  }
+
+  const executePowerToggle = async (confirm: PowerConfirmState) => {
+    const busyKey = `${confirm.kind}:${confirm.id}`
+    setPowerBusyKey(busyKey)
+    if (confirm.kind === 'port' && onToggleSwitchPort) {
+      await onToggleSwitchPort({ portId: Number(confirm.id), enabled: confirm.targetEnabled })
+    } else if (confirm.kind === 'interface' && onToggleInterface) {
+      await onToggleInterface({ id: String(confirm.id), enabled: confirm.targetEnabled })
+    }
+    setPowerBusyKey(null)
+    setPowerConfirm(null)
+  }
+
+  const requestPortToggle = (port: SwitchPortInfo, isAdminPort: boolean, activeCountOnPort: number) => {
+    if (!onToggleSwitchPort || isAdminPort) return
+    const currentEnabled = port.enabled !== false
+    const nextEnabled = !currentEnabled
+    const isWan = port.role.toUpperCase() === 'WAN'
+    if (!nextEnabled && (isWan || port.connected || activeCountOnPort > 0)) {
+      setPowerConfirm({
+        kind: 'port',
+        id: port.id,
+        label: `${port.label} (${port.role})`,
+        targetEnabled: false,
+        warning: isWan
+          ? 'Turning OFF the WAN port will disconnect internet access for the entire network until turned back ON.'
+          : `Turning OFF ${port.label} will disconnect ${
+              activeCountOnPort > 0 ? `${activeCountOnPort} active wired device(s)` : 'the linked device'
+            } plugged into this port.`,
+      })
+      return
+    }
+    void executePowerToggle({
+      kind: 'port',
+      id: port.id,
+      label: `${port.label} (${port.role})`,
+      targetEnabled: nextEnabled,
+      warning: '',
+    })
+  }
+
+  const requestInterfaceToggle = (ifaceId: string, ifaceName: string, currentlyUp: boolean) => {
+    if (!onToggleInterface || ifaceId.toLowerCase() === 'lan') return
+    const nextEnabled = !currentlyUp
+    if (!nextEnabled) {
+      setPowerConfirm({
+        kind: 'interface',
+        id: ifaceId,
+        label: `Interface ${ifaceName}`,
+        targetEnabled: false,
+        warning:
+          ifaceId.toLowerCase().startsWith('wan')
+            ? `Stopping ${ifaceName} (ifdown ${ifaceId}) will drop upstream internet connectivity until started again.`
+            : `Stopping ${ifaceName} (ifdown ${ifaceId}) will bring down traffic on this network interface.`,
+      })
+      return
+    }
+    void executePowerToggle({
+      kind: 'interface',
+      id: ifaceId,
+      label: `Interface ${ifaceName}`,
+      targetEnabled: true,
+      warning: '',
+    })
+  }
+
   const clientMacSet = new Set(clients.map((c) => c.mac.toUpperCase()))
   const offlineStaticLeases = staticLeases.filter((lease) => {
     if (clientMacSet.has(lease.mac.toUpperCase())) return false
@@ -382,6 +621,17 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   })
 
   const activeCount = clients.filter((c) => c.active).length
+  const idleCount = Math.max(0, clients.length - activeCount)
+  const wifiClients = clients.filter((c) => c.connectionType === 'wifi')
+  const wifiActiveCount = wifiClients.filter((c) => c.active).length
+  const wifi5Count = wifiClients.filter((c) => (c.band || '').toLowerCase().includes('5')).length
+  const wifi24Count = wifiClients.filter((c) => (c.band || '').toLowerCase().includes('2.4')).length
+  const lanClients = clients.filter((c) => c.connectionType === 'lan')
+  const lanActiveCount = lanClients.filter((c) => c.active).length
+  const lanGbeCount = lanClients.filter((c) => (c.linkSpeedMbps ?? 0) >= 1000).length
+  const lanFeCount = lanClients.filter(
+    (c) => (c.linkSpeedMbps ?? 0) > 0 && (c.linkSpeedMbps ?? 0) < 1000
+  ).length
   const staticCount = clients.filter(isClientStatic).length
   const totalWhitelistedCount = staticLeases.length
   const blacklistedCount = blacklistEntries.length
@@ -394,12 +644,34 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     ? staticLeases.some((l) => l.mac.toUpperCase() === adminMacUpper)
     : false
   const wanIface = interfaces.find((i) => i.id === 'wan')
+  const switchPorts: SwitchPortInfo[] =
+    snapshot.switchPorts && snapshot.switchPorts.length > 0
+      ? snapshot.switchPorts
+      : [
+          { id: 1, label: 'Port 1', role: 'WAN', connected: wanIface?.status === 'up', speedMbps: wanIface?.status === 'up' ? 1000 : 0 },
+          { id: 2, label: 'Port 2', role: 'LAN', connected: false, speedMbps: 0 },
+          { id: 3, label: 'Port 3', role: 'LAN', connected: false, speedMbps: 0 },
+          { id: 4, label: 'Port 4', role: 'LAN', connected: false, speedMbps: 0 },
+        ]
+  const clientsByLanPort = new Map<number, DhcpClient[]>()
+  for (const c of lanClients) {
+    if (c.port) {
+      const list = clientsByLanPort.get(c.port) ?? []
+      list.push(c)
+      clientsByLanPort.set(c.port, list)
+    }
+  }
   const lanCidr =
     snapshot.interfaces.find((i) => i.id === 'lan')?.ipv4 || snapshot.system.routerIp
   const lanPrefixHint = (snapshot.system.routerIp || '192.168.1.1')
     .split('.')
     .slice(0, 3)
     .join('.')
+
+  const jumpToClientFilter = (filter: ClientFilter) => {
+    setNetworkTab('clients')
+    setClientFilter(filter)
+  }
 
   const openPinForClient = (client: DhcpClient, fromBlacklist = false) => {
     setLeaseError(null)
@@ -565,292 +837,919 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Live Aggregate WAN Chart */}
-      <section className="glass-panel rounded-3xl p-5 sm:p-6">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Real-Time WAN Traffic
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Router Up <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">{formatShortUptime(snapshot.system.uptimeSeconds)}</span>
-              {wanIface && (
-                <>
-                  {' '}· WAN Up{' '}
-                  <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
-                    {formatShortUptime(wanIface.uptimeSeconds)}
-                  </span>
-                </>
-              )}
-            </p>
-          </div>
-          <div className="flex items-center gap-4 text-xs">
-            <span className="flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-400">
-              <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
-              Download (Rx)
+    <div className="space-y-4">
+      {/* Connected Devices Overview KPI Strip */}
+      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => jumpToClientFilter(clientFilter === 'online' ? 'all' : 'online')}
+          className={`glass-panel glass-panel-hover rounded-3xl p-4 text-left transition-all ${
+            networkTab === 'clients' && (clientFilter === 'all' || clientFilter === 'online')
+              ? 'ring-1 ring-sky-500/30'
+              : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              Connected Devices
             </span>
-            <span className="flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400">
-              <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
-              Upload (Tx)
+            <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+              <Users className="h-3.5 w-3.5" />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5 font-mono-tabular">
+            <span className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {activeCount}
+            </span>
+            <span className="text-xs font-medium text-slate-400">/ {clients.length} total</span>
+          </div>
+          <div className="mt-1.5 flex items-center gap-2 text-[10.5px]">
+            <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              {activeCount} Online
+            </span>
+            <span className="text-slate-300 dark:text-slate-600">·</span>
+            <span className="text-slate-500 dark:text-slate-400">{idleCount} Idle</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => jumpToClientFilter(clientFilter === '5G' ? '2.4G' : '5G')}
+          className={`glass-panel glass-panel-hover rounded-3xl p-4 text-left transition-all ${
+            networkTab === 'clients' && (clientFilter === '5G' || clientFilter === '2.4G')
+              ? 'ring-1 ring-sky-500/30'
+              : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              Wireless (WiFi)
+            </span>
+            <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+              <Wifi className="h-3.5 w-3.5" />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5 font-mono-tabular">
+            <span className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {wifiActiveCount}
+            </span>
+            <span className="text-xs font-medium text-slate-400">/ {wifiClients.length} WiFi</span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+            <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-sky-700 dark:text-sky-300">
+              5G: {wifi5Count}
+            </span>
+            <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
+              2.4G: {wifi24Count}
             </span>
           </div>
-        </div>
-        <DualThroughputChart
-          rxValues={history.map((h) => h.rxMbps)}
-          txValues={history.map((h) => h.txMbps)}
-          height={150}
-        />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => jumpToClientFilter('lan')}
+          className={`glass-panel glass-panel-hover rounded-3xl p-4 text-left transition-all ${
+            networkTab === 'clients' && clientFilter === 'lan' ? 'ring-1 ring-emerald-500/30' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              Wired (LAN)
+            </span>
+            <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+              <Cable className="h-3.5 w-3.5" />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5 font-mono-tabular">
+            <span className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {lanActiveCount}
+            </span>
+            <span className="text-xs font-medium text-slate-400">/ {lanClients.length} LAN</span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+            <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+              GbE: {lanGbeCount}
+            </span>
+            <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 text-violet-700 dark:text-violet-300">
+              FE: {lanFeCount}
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            jumpToClientFilter(
+              untrustedCount > 0
+                ? 'untrusted'
+                : blacklistedCount > 0
+                ? 'blacklisted'
+                : 'static'
+            )
+          }
+          className={`glass-panel glass-panel-hover rounded-3xl p-4 text-left transition-all ${
+            networkTab === 'clients' &&
+            (clientFilter === 'static' ||
+              clientFilter === 'blacklisted' ||
+              clientFilter === 'untrusted')
+              ? 'ring-1 ring-indigo-500/30'
+              : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              DHCP &amp; Security
+            </span>
+            <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+              <Shield className="h-3.5 w-3.5" />
+            </div>
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5 font-mono-tabular">
+            <span className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {totalWhitelistedCount}
+            </span>
+            <span className="text-xs font-medium text-slate-400">bound static</span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+            <span
+              className={`rounded-md px-1.5 py-0.5 ${
+                aclMode === 'whitelist'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : aclMode === 'blacklist'
+                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  : 'bg-slate-200/80 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+              }`}
+            >
+              {aclMode === 'whitelist'
+                ? 'Whitelist'
+                : aclMode === 'blacklist'
+                ? `Blacklist: ${blacklistedCount}`
+                : 'Open DHCP'}
+            </span>
+            {untrustedCount > 0 && (
+              <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
+                New: {untrustedCount}
+              </span>
+            )}
+          </div>
+        </button>
       </section>
 
-      {/* ISP Health Monitor (Multi-Target Latency, Jitter, Loss & WAN Events) */}
-      {snapshot.ispHealth && (
-        <section className="glass-panel rounded-3xl p-5 sm:p-6">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                <Globe className="h-5 w-5" />
-              </div>
+      {/* Compact Workspace Sub-Navigation Bar (3 Tabs) */}
+      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-3xl px-3.5 py-2.5 sm:px-4">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setNetworkTab('clients')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              networkTab === 'clients'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Clients &amp; DHCP
+            <span className="font-mono-tabular rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10px] dark:bg-white/10">
+              {activeCount}/{clients.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setNetworkTab('isp')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              networkTab === 'isp'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            ISP &amp; WAN Traffic
+            {snapshot.ispHealth && (
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  snapshot.ispHealth.overallStatus === 'healthy'
+                    ? 'bg-emerald-500'
+                    : snapshot.ispHealth.overallStatus === 'degraded'
+                    ? 'bg-amber-500'
+                    : 'bg-rose-500'
+                }`}
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setNetworkTab('interfaces')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              networkTab === 'interfaces'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Network className="h-3.5 w-3.5" />
+            Interfaces
+          </button>
+        </div>
+
+        {/* Live WAN Quick Glance */}
+        <div className="flex flex-wrap items-center gap-3 font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
+          {wanIface && (
+            <>
+              <span className="inline-flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400">
+                <ArrowDown className="h-3 w-3" />
+                {formatMbps(wanIface.rxMbps)}
+              </span>
+              <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400">
+                <ArrowUp className="h-3 w-3" />
+                {formatMbps(wanIface.txMbps)}
+              </span>
+            </>
+          )}
+          {snapshot.ispHealth && (
+            <span className="hidden items-center gap-1 sm:inline-flex">
+              ISP{' '}
+              <strong className="text-slate-700 dark:text-slate-200">
+                {snapshot.ispHealth.avgLatencyMs}ms
+              </strong>
+              · Loss{' '}
+              <strong
+                className={
+                  snapshot.ispHealth.packetLossPercent === 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }
+              >
+                {snapshot.ispHealth.packetLossPercent}%
+              </strong>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* TAB 2: ISP & WAN Traffic */}
+      {networkTab === 'isp' && (
+        <div className="space-y-4">
+          {/* Live Aggregate WAN Chart */}
+          <section className="glass-panel rounded-3xl p-5 sm:p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                    ISP Health Monitor
-                  </h3>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Real-Time WAN Traffic
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Router Up{' '}
+                  <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                    {formatShortUptime(snapshot.system.uptimeSeconds)}
+                  </span>
+                  {wanIface && (
+                    <>
+                      {' '}· WAN Up{' '}
+                      <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                        {formatShortUptime(wanIface.uptimeSeconds)}
+                      </span>
+                    </>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-4 text-xs">
+                <span className="flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-400">
+                  <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
+                  Download (Rx)
+                </span>
+                <span className="flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400">
+                  <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
+                  Upload (Tx)
+                </span>
+              </div>
+            </div>
+            <DualThroughputChart
+              rxValues={history.map((h) => h.rxMbps)}
+              txValues={history.map((h) => h.txMbps)}
+              height={165}
+            />
+          </section>
+
+          {/* ISP Health Monitor (Multi-Target Latency, Jitter, Loss & WAN Events) */}
+          {snapshot.ispHealth && (
+            <section className="glass-panel rounded-3xl p-5 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                    <Globe className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                        ISP Health Monitor
+                      </h3>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold capitalize ${
+                          snapshot.ispHealth.overallStatus === 'healthy'
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                            : snapshot.ispHealth.overallStatus === 'degraded'
+                            ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                            : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {snapshot.ispHealth.overallStatus}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {snapshot.isp.provider} · 24/7 cron &amp; live multi-target probe · Checked{' '}
+                      <span className="font-mono-tabular">{snapshot.ispHealth.checkedAt}</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-xs">
+                  <span className="rounded-xl bg-slate-900/[0.04] px-2.5 py-1 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
+                    Avg <strong>{snapshot.ispHealth.avgLatencyMs} ms</strong>
+                  </span>
+                  <span className="rounded-xl bg-slate-900/[0.04] px-2.5 py-1 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
+                    Jitter <strong>{snapshot.ispHealth.avgJitterMs} ms</strong>
+                  </span>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold capitalize ${
-                      snapshot.ispHealth.overallStatus === 'healthy'
+                    className={`rounded-xl px-2.5 py-1 font-semibold ${
+                      snapshot.ispHealth.packetLossPercent === 0
                         ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                        : snapshot.ispHealth.overallStatus === 'degraded'
-                        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
                         : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
                     }`}
                   >
-                    {snapshot.ispHealth.overallStatus}
+                    Loss {snapshot.ispHealth.packetLossPercent}%
                   </span>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {snapshot.isp.provider} · 24/7 cron &amp; live multi-target probe · Checked{' '}
-                  <span className="font-mono-tabular">{snapshot.ispHealth.checkedAt}</span>
-                </p>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-xs">
-              <span className="rounded-xl bg-slate-900/[0.04] px-2.5 py-1 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
-                Avg <strong>{snapshot.ispHealth.avgLatencyMs} ms</strong>
-              </span>
-              <span className="rounded-xl bg-slate-900/[0.04] px-2.5 py-1 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
-                Jitter <strong>{snapshot.ispHealth.avgJitterMs} ms</strong>
-              </span>
-              <span
-                className={`rounded-xl px-2.5 py-1 font-semibold ${
-                  snapshot.ispHealth.packetLossPercent === 0
-                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
-                }`}
-              >
-                Loss {snapshot.ispHealth.packetLossPercent}%
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {(snapshot.ispHealth.targets ?? []).map((t) => (
-              <div key={t.id} className="glass-inset rounded-2xl p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      {t.label}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {(snapshot.ispHealth.targets ?? []).map((t) => (
+                  <div key={t.id} className="glass-inset rounded-2xl p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {t.label}
+                        </div>
+                        <div className="font-mono-tabular text-[11px] text-slate-400">{t.host}</div>
+                      </div>
+                      <span
+                        className={`h-2.5 w-2.5 rounded-full ${
+                          t.status === 'healthy'
+                            ? 'bg-emerald-500'
+                            : t.status === 'degraded'
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500'
+                        }`}
+                      />
                     </div>
-                    <div className="font-mono-tabular text-[11px] text-slate-400">{t.host}</div>
-                  </div>
-                  <span
-                    className={`h-2.5 w-2.5 rounded-full ${
-                      t.status === 'healthy'
-                        ? 'bg-emerald-500'
-                        : t.status === 'degraded'
-                        ? 'bg-amber-500'
-                        : 'bg-rose-500'
-                    }`}
-                  />
-                </div>
-                <div className="mt-3 grid grid-cols-3 divide-x divide-slate-200/70 border-t border-slate-200/70 pt-2 text-center font-mono-tabular dark:divide-white/10 dark:border-white/10">
-                  <div>
-                    <div className="text-[10px] text-slate-400">Avg</div>
-                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      {t.status === 'down' ? '—' : `${t.avgMs}ms`}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-400">Jitter</div>
-                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      {t.status === 'down' ? '—' : `${t.jitterMs}ms`}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-400">Loss</div>
-                    <div
-                      className={`text-xs font-semibold ${
-                        t.lossPercent === 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {t.lossPercent}%
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
-            {/* Latency Trend */}
-            <div className="glass-inset rounded-2xl p-3.5 lg:col-span-6">
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
-                  <Activity className="h-3.5 w-3.5 text-sky-500" />
-                  ISP Latency Trend
-                </span>
-                <span className="font-mono-tabular text-[11px] text-slate-400">
-                  {(snapshot.ispHealth.history ?? []).length} samples
-                </span>
-              </div>
-              <Sparkline
-                values={(snapshot.ispHealth.history ?? []).map((p) => p.avgMs)}
-                color={snapshot.ispHealth.overallStatus === 'healthy' ? '#0ea5e9' : '#f59e0b'}
-                height={52}
-              />
-            </div>
-
-            {/* WAN Outage / Reconnect Log */}
-            <div className="glass-inset rounded-2xl p-3.5 lg:col-span-6">
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
-                  <Clock className="h-3.5 w-3.5 text-indigo-500" />
-                  WAN Link Event History
-                </span>
-                <span className="font-mono-tabular text-[11px] text-slate-400">
-                  {(snapshot.ispHealth.wanEvents ?? []).length} events
-                </span>
-              </div>
-              <div className="max-h-[82px] space-y-1.5 overflow-y-auto pr-1 text-[11px]">
-                {(snapshot.ispHealth.wanEvents ?? []).length === 0 ? (
-                  <p className="text-slate-400">No WAN interruptions recorded.</p>
-                ) : (
-                  (snapshot.ispHealth.wanEvents ?? []).slice(0, 6).map((ev, idx) => (
-                    <div key={`${ev.time}-${idx}`} className="flex items-center justify-between gap-2">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            ev.event === 'up'
-                              ? 'bg-emerald-500'
-                              : ev.event === 'down'
-                              ? 'bg-rose-500'
-                              : 'bg-sky-500'
+                    <div className="mt-3 grid grid-cols-3 divide-x divide-slate-200/70 border-t border-slate-200/70 pt-2 text-center font-mono-tabular dark:divide-white/10 dark:border-white/10">
+                      <div>
+                        <div className="text-[10px] text-slate-400">Avg</div>
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {t.status === 'down' ? '—' : `${t.avgMs}ms`}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400">Jitter</div>
+                        <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          {t.status === 'down' ? '—' : `${t.jitterMs}ms`}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400">Loss</div>
+                        <div
+                          className={`text-xs font-semibold ${
+                            t.lossPercent === 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
                           }`}
-                        />
-                        <span className="truncate text-slate-700 dark:text-slate-200">{ev.detail}</span>
-                      </span>
-                      <span className="font-mono-tabular shrink-0 text-[10px] text-slate-400">
-                        {ev.time}
-                      </span>
+                        >
+                          {t.lossPercent}%
+                        </div>
+                      </div>
                     </div>
-                  ))
-                )}
+                  </div>
+                ))}
               </div>
-            </div>
-          </div>
-        </section>
-      )}
 
-      {/* Interfaces Bento Grid */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {filteredInterfaces.map((iface) => (
-          <div key={iface.id} className="glass-panel glass-panel-hover rounded-3xl p-5">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                  {iface.id === 'wwan' ? (
-                    <Radio className="h-5 w-5" />
-                  ) : iface.id === 'lan' ? (
-                    <Wifi className="h-5 w-5" />
-                  ) : (
-                    <Network className="h-5 w-5" />
-                  )}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {iface.name}
-                    </h4>
-                    <span className="font-mono-tabular rounded-md bg-slate-900/[0.05] px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-white/10 dark:text-slate-300">
-                      {iface.device}
+              <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Latency Trend */}
+                <div className="glass-inset rounded-2xl p-3.5 lg:col-span-6">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                      <Activity className="h-3.5 w-3.5 text-sky-500" />
+                      ISP Latency Trend
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-slate-400">
+                      {(snapshot.ispHealth.history ?? []).length} samples
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">{iface.protocol}</p>
+                  <Sparkline
+                    values={(snapshot.ispHealth.history ?? []).map((p) => p.avgMs)}
+                    color={snapshot.ispHealth.overallStatus === 'healthy' ? '#0ea5e9' : '#f59e0b'}
+                    height={52}
+                  />
                 </div>
-              </div>
 
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                  iface.status === 'up'
-                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    iface.status === 'up' ? 'bg-emerald-500' : 'bg-rose-500'
-                  }`}
-                />
-                {iface.status.toUpperCase()}
-              </span>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
-              <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400">IPv4 Address</div>
-                <div className="font-mono-tabular mt-0.5 font-semibold text-slate-800 dark:text-slate-100">
-                  {iface.ipv4}
-                </div>
-                {iface.gateway && (
-                  <div className="font-mono-tabular mt-0.5 text-[10.5px] text-slate-400">
-                    GW {iface.gateway}
+                {/* WAN Outage / Reconnect Log */}
+                <div className="glass-inset rounded-2xl p-3.5 lg:col-span-6">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                      <Clock className="h-3.5 w-3.5 text-indigo-500" />
+                      WAN Link Event History
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-slate-400">
+                      {(snapshot.ispHealth.wanEvents ?? []).length} events
+                    </span>
                   </div>
-                )}
+                  <div className="max-h-[82px] space-y-1.5 overflow-y-auto pr-1 text-[11px]">
+                    {(snapshot.ispHealth.wanEvents ?? []).length === 0 ? (
+                      <p className="text-slate-400">No WAN interruptions recorded.</p>
+                    ) : (
+                      (snapshot.ispHealth.wanEvents ?? []).slice(0, 6).map((ev, idx) => (
+                        <div key={`${ev.time}-${idx}`} className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                ev.event === 'up'
+                                  ? 'bg-emerald-500'
+                                  : ev.event === 'down'
+                                  ? 'bg-rose-500'
+                                  : 'bg-sky-500'
+                              }`}
+                            />
+                            <span className="truncate text-slate-700 dark:text-slate-200">{ev.detail}</span>
+                          </span>
+                          <span className="font-mono-tabular shrink-0 text-[10px] text-slate-400">
+                            {ev.time}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: Interfaces & Switch Port Mapping (LuCI Interface Overview style) */}
+      {networkTab === 'interfaces' && (
+        <div className="space-y-4">
+          {/* Physical Switch Port Mapping Card */}
+          <section className="glass-panel rounded-3xl p-5 sm:p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                  <Cable className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Physical Switch Port Mapping
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Live RJ45 link speed, duplex &amp; mapped LAN/WAN devices on {snapshot.system.model}
+                  </p>
+                </div>
               </div>
 
-              <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400">Live Rate</div>
-                <div className="mt-0.5 flex items-center gap-3 font-mono-tabular font-semibold">
-                  <span className="flex items-center gap-0.5 text-sky-600 dark:text-sky-400">
-                    <ArrowDown className="h-3 w-3" />
-                    {formatMbps(iface.rxMbps)}
+              <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-md border border-emerald-400/60 bg-emerald-500/10">
+                    <Rj45PortIcon connected={true} speedMbps={1000} size="sm" />
                   </span>
-                  <span className="flex items-center gap-0.5 text-indigo-600 dark:text-indigo-400">
-                    <ArrowUp className="h-3 w-3" />
-                    {formatMbps(iface.txMbps)}
+                  1000M GbE
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-violet-700 dark:text-violet-300">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-md border border-violet-400/60 bg-violet-500/10">
+                    <Rj45PortIcon connected={true} speedMbps={100} size="sm" />
                   </span>
-                </div>
-                <div className="font-mono-tabular mt-0.5 text-[10.5px] text-slate-400">
-                  Up {formatShortUptime(iface.uptimeSeconds)}
-                </div>
+                  100M FE
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-md border border-slate-300/80 bg-slate-200/40 dark:border-white/15 dark:bg-white/[0.04]">
+                    <Rj45PortIcon connected={false} size="sm" />
+                  </span>
+                  No Link
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-md border border-rose-400/60 bg-rose-500/10">
+                    <Rj45PortIcon connected={false} disabled={true} size="sm" />
+                  </span>
+                  Port OFF
+                </span>
               </div>
             </div>
 
-            <div className="mt-3 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-              <span>
-                Total Rx: <strong className="font-mono-tabular">{iface.rxTotalGb} GB</strong> · Tx:{' '}
-                <strong className="font-mono-tabular">{iface.txTotalGb} GB</strong>
-              </span>
-              {iface.mac && <span className="font-mono-tabular text-slate-400">{iface.mac}</span>}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {switchPorts.map((port) => {
+                const isWan = port.role.toUpperCase() === 'WAN'
+                const isEnabled = port.enabled !== false
+                const isGbe = isEnabled && port.connected && port.speedMbps >= 1000
+                const isFe = isEnabled && port.connected && port.speedMbps > 0 && port.speedMbps < 1000
+                const mappedClients = !isWan ? clientsByLanPort.get(port.id) ?? [] : []
+                const activeMapped = mappedClients.filter((c) => c.active)
+                const isAdminPort = mappedClients.some((c) => Boolean(c.isCurrentAdmin))
+                const isPortBusy = powerBusyKey === `port:${port.id}`
+
+                return (
+                  <div
+                    key={port.id}
+                    className={`glass-inset flex flex-col justify-between rounded-2xl p-4 transition-colors ${
+                      !isEnabled
+                        ? 'opacity-80 ring-1 ring-rose-500/25'
+                        : isGbe
+                        ? 'ring-1 ring-emerald-500/25'
+                        : isFe
+                        ? 'ring-1 ring-violet-500/25'
+                        : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                              !isEnabled
+                                ? 'border-rose-400/50 bg-rose-500/10'
+                                : isGbe
+                                ? 'border-emerald-400/60 bg-emerald-500/12 shadow-xs shadow-emerald-500/10'
+                                : isFe
+                                ? 'border-violet-400/60 bg-violet-500/12 shadow-xs shadow-violet-500/10'
+                                : port.connected
+                                ? 'border-sky-400/60 bg-sky-500/12'
+                                : 'border-slate-300/70 bg-slate-200/40 dark:border-white/10 dark:bg-white/[0.04]'
+                            }`}
+                          >
+                            <Rj45PortIcon
+                              connected={isEnabled && port.connected}
+                              disabled={!isEnabled}
+                              speedMbps={port.speedMbps}
+                              size="md"
+                            />
+                          </div>
+                          <div>
+                            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {port.label}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <span
+                                className={`inline-block rounded px-1.5 py-[1px] text-[9.5px] font-bold uppercase ${
+                                  isWan
+                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                    : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                }`}
+                              >
+                                {port.role}
+                              </span>
+                              <span
+                                className={`font-mono-tabular text-[10px] font-semibold ${
+                                  !isEnabled
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : isGbe
+                                    ? 'text-emerald-700 dark:text-emerald-300'
+                                    : isFe
+                                    ? 'text-violet-700 dark:text-violet-300'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {!isEnabled
+                                  ? 'Disabled'
+                                  : port.connected
+                                  ? `${port.speedMbps}M${isGbe ? ' GbE' : ' FE'}`
+                                  : 'Down'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {onToggleSwitchPort && (
+                          <button
+                            type="button"
+                            disabled={isPortBusy || isAdminPort}
+                            onClick={() => requestPortToggle(port, isAdminPort, activeMapped.length)}
+                            title={
+                              isAdminPort
+                                ? 'Protected: your current admin device is plugged into this port'
+                                : isEnabled
+                                ? `Turn OFF ${port.label}`
+                                : `Turn ON ${port.label}`
+                            }
+                            aria-label={isEnabled ? `Turn off ${port.label}` : `Turn on ${port.label}`}
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                              isEnabled
+                                ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 hover:bg-rose-500/12 hover:border-rose-500/30 hover:text-rose-700 dark:text-emerald-300 dark:hover:text-rose-300'
+                                : 'border-rose-500/30 bg-rose-500/12 text-rose-700 hover:bg-emerald-500/12 hover:border-emerald-500/30 hover:text-emerald-700 dark:text-rose-300 dark:hover:text-emerald-300'
+                            }`}
+                          >
+                            <Power className="h-3 w-3" />
+                            {isPortBusy ? '...' : isEnabled ? 'ON' : 'OFF'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="mt-2.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                        <span>
+                          {!isEnabled
+                            ? 'Admin powered off'
+                            : port.connected
+                            ? 'Link Active'
+                            : 'Cable unplugged'}
+                        </span>
+                        {isEnabled && port.connected && port.duplex && (
+                          <span className="capitalize">{port.duplex} duplex</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Mapped Interface / Connected Clients */}
+                    <div className="mt-3 border-t border-slate-200/70 pt-2.5 text-[11px] dark:border-white/10">
+                      {isWan ? (
+                        wanIface ? (
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                {wanIface.device}
+                              </span>
+                              <span className="text-[10px] uppercase text-slate-400">
+                                {wanIface.protocol}
+                              </span>
+                            </div>
+                            <div className="font-mono-tabular text-[10.5px] text-sky-700 dark:text-sky-300">
+                              {wanIface.ipv4}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">WAN uplink port</span>
+                        )
+                      ) : mappedClients.length > 0 ? (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-semibold text-slate-400">
+                            <span>Connected on Port {port.id}</span>
+                            <span className="font-mono-tabular">
+                              {activeMapped.length}/{mappedClients.length}
+                            </span>
+                          </div>
+                          {mappedClients.slice(0, 3).map((c) => (
+                            <button
+                              key={c.mac}
+                              type="button"
+                              onClick={() => jumpToClientFilter('lan')}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-0.5 text-left hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.06]"
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    c.active ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                                  }`}
+                                />
+                                <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                                  {getClientDisplayName(c)}
+                                </span>
+                              </span>
+                              <span className="font-mono-tabular shrink-0 text-[10px] text-slate-400">
+                                {c.ip}
+                              </span>
+                            </button>
+                          ))}
+                          {mappedClients.length > 3 && (
+                            <button
+                              type="button"
+                              onClick={() => jumpToClientFilter('lan')}
+                              className="px-1.5 text-[10px] font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                            >
+                              +{mappedClients.length - 3} more devices
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[10.5px] text-slate-400">
+                          {port.connected ? 'Bridge / switch uplink active' : 'No device connected'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
             </div>
+          </section>
+
+          {/* Network Interfaces Overview (LuCI /admin/network/network detail cards: WAN left, LAN right) */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {[...filteredInterfaces]
+              .sort((a, b) => {
+                const rank = (id: string) => {
+                  const low = id.toLowerCase()
+                  if (low === 'wan') return 0
+                  if (low === 'lan') return 1
+                  if (low.startsWith('wan')) return 2
+                  return 3
+                }
+                const diff = rank(a.id) - rank(b.id)
+                return diff !== 0 ? diff : a.name.localeCompare(b.name)
+              })
+              .map((iface) => {
+              const isLan = iface.id.toLowerCase() === 'lan'
+              const isWanType = iface.id.toLowerCase().startsWith('wan')
+              const members = iface.bridgeMembers ?? []
+              const wiredMembers = members.filter(
+                (m) => !m.startsWith('ath') && !m.startsWith('wlan') && !m.startsWith('ra')
+              )
+              const wifiMembers = members.filter(
+                (m) => m.startsWith('ath') || m.startsWith('wlan') || m.startsWith('ra')
+              )
+
+              return (
+                <div
+                  key={iface.id}
+                  className="glass-panel glass-panel-hover overflow-hidden rounded-3xl"
+                >
+                  {/* Color-coded top bar (matches OpenWrt LuCI LAN green / WAN coral-rose) */}
+                  <div
+                    className={`h-1.5 w-full ${
+                      isLan
+                        ? 'bg-gradient-to-r from-emerald-400 to-teal-500'
+                        : isWanType
+                        ? 'bg-gradient-to-r from-rose-400 to-orange-400'
+                        : 'bg-gradient-to-r from-sky-400 to-indigo-500'
+                    }`}
+                  />
+                  <div className="p-5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`flex h-10 w-10 items-center justify-center rounded-2xl ${
+                            isLan
+                              ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                              : isWanType
+                              ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+                              : 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
+                          }`}
+                        >
+                          {iface.id === 'wwan' ? (
+                            <Radio className="h-5 w-5" />
+                          ) : isLan ? (
+                            <Wifi className="h-5 w-5" />
+                          ) : (
+                            <Network className="h-5 w-5" />
+                          )}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                              {iface.name}
+                            </h4>
+                            <span className="font-mono-tabular rounded-md bg-slate-900/[0.05] px-2 py-0.5 text-[10.5px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                              {iface.device}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Protocol: <strong className="font-medium uppercase">{iface.protocol}</strong> · Up{' '}
+                            <span className="font-mono-tabular font-medium">
+                              {formatShortUptime(iface.uptimeSeconds)}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            iface.status === 'up'
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              iface.status === 'up' ? 'bg-emerald-500' : 'bg-rose-500'
+                            }`}
+                          />
+                          {iface.status.toUpperCase()}
+                        </span>
+
+                        {onToggleInterface && (
+                          <button
+                            type="button"
+                            disabled={isLan || powerBusyKey === `interface:${iface.id}`}
+                            onClick={() =>
+                              requestInterfaceToggle(iface.id, iface.name, iface.status === 'up')
+                            }
+                            title={
+                              isLan
+                                ? 'Protected: LAN management interface cannot be turned off'
+                                : iface.status === 'up'
+                                ? `Turn OFF ${iface.name} (ifdown ${iface.id})`
+                                : `Turn ON ${iface.name} (ifup ${iface.id})`
+                            }
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[10.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                              iface.status === 'up'
+                                ? 'border-slate-200/90 bg-white/85 text-slate-600 hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:text-rose-300'
+                                : 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                            }`}
+                          >
+                            <Power className="h-3 w-3" />
+                            {powerBusyKey === `interface:${iface.id}`
+                              ? '...'
+                              : isLan
+                              ? 'Protected'
+                              : iface.status === 'up'
+                              ? 'Turn OFF'
+                              : 'Turn ON'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                      <div className="glass-inset rounded-2xl p-3">
+                        <div className="text-[10.5px] text-slate-400">IPv4 / Gateway</div>
+                        <div className="font-mono-tabular mt-0.5 font-semibold text-slate-800 dark:text-slate-100">
+                          {iface.ipv4}
+                        </div>
+                        {iface.gateway && (
+                          <div className="font-mono-tabular mt-0.5 text-[10.5px] text-slate-400">
+                            GW {iface.gateway}
+                          </div>
+                        )}
+                        {iface.mac && (
+                          <div className="font-mono-tabular mt-1 text-[10px] text-slate-400">
+                            MAC {iface.mac}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="glass-inset rounded-2xl p-3">
+                        <div className="text-[10.5px] text-slate-400">Live Throughput &amp; Totals</div>
+                        <div className="mt-0.5 flex items-center gap-3 font-mono-tabular font-semibold">
+                          <span className="flex items-center gap-0.5 text-sky-600 dark:text-sky-400">
+                            <ArrowDown className="h-3 w-3" />
+                            {formatMbps(iface.rxMbps)}
+                          </span>
+                          <span className="flex items-center gap-0.5 text-indigo-600 dark:text-indigo-400">
+                            <ArrowUp className="h-3 w-3" />
+                            {formatMbps(iface.txMbps)}
+                          </span>
+                        </div>
+                        <div className="font-mono-tabular mt-1 space-y-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
+                          <div>
+                            RX: <strong className="text-slate-700 dark:text-slate-200">{iface.rxTotalGb} GB</strong>
+                            {iface.rxPackets ? (
+                              <span className="text-slate-400"> ({formatPackets(iface.rxPackets)})</span>
+                            ) : null}
+                          </div>
+                          <div>
+                            TX: <strong className="text-slate-700 dark:text-slate-200">{iface.txTotalGb} GB</strong>
+                            {iface.txPackets ? (
+                              <span className="text-slate-400"> ({formatPackets(iface.txPackets)})</span>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Bridge / Physical Port Members (like LuCI br-lan port icons) */}
+                    {members.length > 0 && (
+                      <div className="mt-3 border-t border-slate-200/70 pt-3 dark:border-white/10">
+                        <div className="mb-2 flex items-center justify-between text-[10.5px]">
+                          <span className="font-semibold text-slate-500 dark:text-slate-400">
+                            Bridged Members ({members.length})
+                          </span>
+                          <span className="font-mono-tabular text-[10px] text-slate-400">
+                            {wiredMembers.length} wired · {wifiMembers.length} wireless
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {wiredMembers.map((devName) => (
+                            <span
+                              key={devName}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/12 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                            >
+                              <Cable className="h-2.5 w-2.5" />
+                              {devName}
+                            </span>
+                          ))}
+                          {wifiMembers.map((devName) => (
+                            <span
+                              key={devName}
+                              className="inline-flex items-center gap-1 rounded-lg bg-sky-500/12 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-sky-700 dark:text-sky-300"
+                            >
+                              <Wifi className="h-2.5 w-2.5" />
+                              {devName}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
           </div>
-        ))}
-      </div>
+        </div>
+      )}
 
-      {/* DHCP Leases & Active Clients Table */}
+      {/* TAB 1: DHCP Leases & Active Clients Table (default front-and-center) */}
+      {networkTab === 'clients' && (
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -918,103 +1817,51 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           </div>
         </div>
 
-        {/* DHCP MAC Whitelist / Blacklist Access Control Strip */}
+        {/* User-Friendly DHCP Access Policy Card */}
         {onSetDhcpAclMode && (
-          <div className="glass-inset mb-4 rounded-2xl p-3.5 sm:p-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex items-start gap-3">
+          <div className="glass-inset mb-5 rounded-2xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
                 <div
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl ${
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
                     aclMode === 'whitelist'
                       ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                       : aclMode === 'blacklist'
                       ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                      : 'bg-slate-500/12 text-slate-600 dark:text-slate-300'
+                      : 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
                   }`}
                 >
                   {aclMode === 'whitelist' ? (
-                    <ShieldCheck className="h-4.5 w-4.5" />
+                    <ShieldCheck className="h-4 w-4" />
                   ) : aclMode === 'blacklist' ? (
-                    <Ban className="h-4.5 w-4.5" />
+                    <Ban className="h-4 w-4" />
                   ) : (
-                    <Shield className="h-4.5 w-4.5" />
+                    <Shield className="h-4 w-4" />
                   )}
                 </div>
-                <div className="min-w-0">
+                <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
-                      DHCP MAC Access Control
+                      DHCP Access Policy
                     </h4>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        aclMode === 'whitelist'
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : aclMode === 'blacklist'
-                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                          : 'bg-slate-200/80 text-slate-600 dark:bg-white/10 dark:text-slate-300'
-                      }`}
-                    >
-                      {aclMode === 'whitelist'
-                        ? 'Whitelist Only'
-                        : aclMode === 'blacklist'
-                        ? 'Blacklist Active'
-                        : 'Open DHCP'}
-                    </span>
-                    <span className="font-mono-tabular text-[10.5px] text-slate-400">
-                      Whitelisted: <strong className="text-slate-700 dark:text-slate-200">{totalWhitelistedCount}</strong>
-                      {' · '}
-                      Blacklisted: <strong className="text-slate-700 dark:text-slate-200">{blacklistedCount}</strong>
+                    <span className="text-[11px] text-slate-400">
+                      Choose who can receive an IP address from this router
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    {aclMode === 'whitelist'
-                      ? 'Strict mode (dynamicdhcp=0): only pinned/whitelisted MACs receive DHCP IPs; unknown & blacklisted devices are denied.'
-                      : aclMode === 'blacklist'
-                      ? 'Dynamic DHCP is open except for blacklisted MACs (option ignore=1), which are denied DHCP leases.'
-                      : 'All LAN/WiFi devices can obtain dynamic DHCP leases. Static IP/MAC bindings remain active.'}
-                  </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
-                  {(
-                    [
-                      { id: 'disabled', label: 'Open' },
-                      { id: 'blacklist', label: 'Blacklist' },
-                      { id: 'whitelist', label: 'Whitelist' },
-                    ] as const
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      disabled={aclBusy}
-                      onClick={() => void handleSwitchAclMode(m.id)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
-                        aclMode === m.id
-                          ? m.id === 'whitelist'
-                            ? 'bg-emerald-600 text-white shadow-xs'
-                            : m.id === 'blacklist'
-                            ? 'bg-rose-600 text-white shadow-xs'
-                            : 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
-                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-
                 {onWhitelistAllClients && unpinnedOnlineCount > 0 && (
                   <button
                     type="button"
                     disabled={aclBusy}
                     onClick={() => void handleWhitelistAllOnline()}
-                    title="Pin current IP for all online non-blacklisted clients"
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300"
+                    title="Bind current IP addresses for all online non-blacklisted devices as static leases"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Whitelist Online ({unpinnedOnlineCount})
+                    Bind All Online ({unpinnedOnlineCount})
                   </button>
                 )}
 
@@ -1032,17 +1879,99 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         note: '',
                       })
                     }}
-                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-white/85 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-indigo-400/50 hover:text-indigo-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/90 px-3 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/50 hover:text-indigo-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    Add MAC
+                    Add MAC Rule
                   </button>
                 )}
               </div>
             </div>
 
+            {/* 3 Self-Explanatory Policy Selector Cards */}
+            <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-3">
+              {(
+                [
+                  {
+                    id: 'disabled' as const,
+                    title: 'Open (Allow All)',
+                    badge: 'Default',
+                    desc: 'Any connected device receives an IP automatically. Static IP bindings still apply.',
+                    activeClass:
+                      'border-sky-400/70 bg-sky-500/[0.08] ring-1 ring-sky-500/20 dark:border-sky-400/50 dark:bg-sky-500/12',
+                    dotClass: 'bg-sky-500',
+                    badgeClass: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+                  },
+                  {
+                    id: 'blacklist' as const,
+                    title: 'Blacklist (Block Listed)',
+                    badge: `${blacklistedCount} blocked`,
+                    desc: 'Allow all devices except blacklisted MAC addresses, which are denied an IP.',
+                    activeClass:
+                      'border-rose-400/70 bg-rose-500/[0.08] ring-1 ring-rose-500/20 dark:border-rose-400/50 dark:bg-rose-500/12',
+                    dotClass: 'bg-rose-500',
+                    badgeClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+                  },
+                  {
+                    id: 'whitelist' as const,
+                    title: 'Whitelist (Bound Only)',
+                    badge: `${totalWhitelistedCount} allowed`,
+                    desc: 'Strict mode: only devices with a static IP binding can receive a DHCP lease.',
+                    activeClass:
+                      'border-emerald-400/70 bg-emerald-500/[0.08] ring-1 ring-emerald-500/20 dark:border-emerald-400/50 dark:bg-emerald-500/12',
+                    dotClass: 'bg-emerald-500',
+                    badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                  },
+                ] as const
+              ).map((policy) => {
+                const isSelected = aclMode === policy.id
+                return (
+                  <button
+                    key={policy.id}
+                    type="button"
+                    disabled={aclBusy}
+                    onClick={() => void handleSwitchAclMode(policy.id)}
+                    className={`flex flex-col items-start rounded-xl border p-3 text-left transition-all disabled:opacity-60 ${
+                      isSelected
+                        ? policy.activeClass
+                        : 'border-slate-200/80 bg-white/65 hover:border-slate-300 hover:bg-white/90 dark:border-white/10 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                        <span
+                          className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border ${
+                            isSelected
+                              ? 'border-transparent bg-white shadow-xs dark:bg-slate-900'
+                              : 'border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {isSelected && (
+                            <span className={`h-2 w-2 rounded-full ${policy.dotClass}`} />
+                          )}
+                        </span>
+                        {policy.title}
+                      </span>
+                      <span
+                        className={`font-mono-tabular rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isSelected
+                            ? policy.badgeClass
+                            : 'bg-slate-200/70 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                        }`}
+                      >
+                        {policy.badge}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 pl-5.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                      {policy.desc}
+                    </p>
+                  </button>
+                )
+              })}
+            </div>
+
             {aclError && !whitelistModeModal && !blacklistModal && !manualAclModal && (
-              <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+              <div className="mt-3 flex items-center gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>{aclError}</span>
               </div>
@@ -1054,25 +1983,25 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200/70 text-[11px] uppercase tracking-wider text-slate-400 dark:border-white/10">
-                <th className="pb-3 font-semibold">Device</th>
-                <th className="pb-3 font-semibold">IPv4 / MAC</th>
-                <th className="pb-3 font-semibold">Connection</th>
-                <th className="pb-3 font-semibold">Signal / Link</th>
-                <th className="pb-3 font-semibold">Uptime</th>
-                <th className="pb-3 font-semibold">Lease</th>
-                <th className="pb-3 font-semibold">Status</th>
-                <th className="pb-3 text-right font-semibold">Actions</th>
+                <th className="pb-3 pl-3.5 font-semibold">{renderSortButton('Device', 'device')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('IPv4 / MAC', 'ip')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Connection', 'connection')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Signal / Link', 'signal')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Uptime', 'uptime')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Lease', 'lease')}</th>
+                <th className="pb-3 font-semibold">{renderSortButton('Status', 'status')}</th>
+                <th className="pr-3.5 pb-3 text-right font-semibold">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.06]">
-              {filteredClients.length === 0 && (
+              {sortedClients.length === 0 && (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-xs text-slate-400">
                     No active or leased clients match the current filter.
                   </td>
                 </tr>
               )}
-              {filteredClients.map((client) => {
+              {sortedClients.map((client) => {
                 const Icon = resolveClientIcon(client)
                 const displayName = getClientDisplayName(client)
                 const hasAlias = Boolean(client.alias && client.alias.trim() !== '' && client.alias.trim() !== client.hostname)
@@ -1095,7 +2024,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     key={`${client.ip}-${client.mac}`}
                     className="group transition-colors hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
                   >
-                    <td className="py-3 pr-4">
+                    <td className="rounded-l-2xl py-3 pr-4 pl-3.5">
                       <div className="flex items-center gap-2.5">
                         <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900/[0.04] text-slate-600 dark:bg-white/[0.07] dark:text-slate-300">
                           <Icon className="h-4 w-4" />
@@ -1248,7 +2177,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           </span>
                           {client.staticLeaseIp && client.staticLeaseIp !== client.ip && (
                             <span className="font-mono-tabular text-[10px] text-amber-600 dark:text-amber-400">
-                              Pinned → {client.staticLeaseIp}
+                              Bound → {client.staticLeaseIp}
                             </span>
                           )}
                         </div>
@@ -1281,7 +2210,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         {client.active ? 'Online' : 'Idle'}
                       </span>
                     </td>
-                    <td className="py-3 text-right">
+                    <td className="rounded-r-2xl py-3 pr-3.5 text-right">
                       {hasRowActions ? (
                         <button
                           type="button"
@@ -1459,6 +2388,53 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
           )}
       </section>
+      )}
+
+      {/* Confirm Turn OFF Port / Interface Modal */}
+      {powerConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !powerBusyKey && setPowerConfirm(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-sm rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <Power className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Turn OFF {powerConfirm.label}?
+                </h4>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  {powerConfirm.warning}
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(powerBusyKey)}
+                onClick={() => setPowerConfirm(null)}
+                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(powerBusyKey)}
+                onClick={() => void executePowerToggle(powerConfirm)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
+              >
+                <Power className="h-3.5 w-3.5" />
+                {powerBusyKey ? 'Applying...' : 'Turn OFF'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Floating Grouped Client Actions Menu (⋯) */}
       {actionMenu && (() => {
@@ -1544,10 +2520,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-                            Whitelist &amp; Pin Static IP
+                            Whitelist &amp; Bind Static IP
                           </div>
                           <div className="text-[10.5px] text-slate-400">
-                            Unblock and reserve a static IPv4
+                            Unblock and bind a static IPv4
                           </div>
                         </div>
                       </button>
@@ -1570,7 +2546,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                               Edit Static IP
                             </div>
                             <div className="text-[10.5px] text-slate-400">
-                              Change pinned IP or DHCP hostname
+                              Change bound IP or DHCP hostname
                             </div>
                           </div>
                         </button>
@@ -1594,12 +2570,12 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           <PinOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
                           <div className="min-w-0">
                             <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
-                              Unpin Static IP
+                              Unbind Static IP
                             </div>
                             <div className="text-[10.5px] text-slate-400">
                               {disableUnpinAdmin
                                 ? 'Locked while Whitelist mode is active'
-                                : 'Release static IP reservation'}
+                                : 'Release static IP binding'}
                             </div>
                           </div>
                         </button>
@@ -1619,10 +2595,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            {aclMode === 'whitelist' ? 'Whitelist & Pin IP' : 'Pin Static IP'}
+                            {aclMode === 'whitelist' ? 'Whitelist & Bind IP' : 'Bind Static IP'}
                           </div>
                           <div className="text-[10.5px] text-slate-400">
-                            Lock {liveClient.ip} in /etc/config/dhcp
+                            Bind {liveClient.ip} in /etc/config/dhcp
                           </div>
                         </div>
                       </button>
@@ -1764,7 +2740,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       ? 'Move to DHCP Whitelist (Static Lease)'
                       : pinModal.isUpdate
                       ? 'Update Static DHCP Lease'
-                      : 'Pin Static DHCP Lease'}
+                      : 'Bind Static DHCP Lease'}
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Bind IPv4 to MAC in OpenWrt <span className="font-mono-tabular">/etc/config/dhcp</span>
@@ -1800,7 +2776,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   required
                   value={pinModal.ip}
                   onChange={(e) => setPinModal({ ...pinModal, ip: e.target.value })}
-                  placeholder="192.168.1.100"
+                  placeholder={`${lanPrefixHint}.100`}
                   className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
                 />
               </label>
@@ -1855,7 +2831,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   ? 'Saving...'
                   : pinModal.isUpdate
                   ? 'Update Lease'
-                  : 'Pin Static IP'}
+                  : 'Bind Static IP'}
               </button>
             </div>
           </form>
@@ -1878,7 +2854,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </div>
               <div>
                 <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Unpin Static DHCP Lease?
+                  Unbind Static DHCP Lease?
                 </h4>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Remove the IP/MAC binding for{' '}
@@ -1918,7 +2894,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
               >
                 <PinOff className="h-3.5 w-3.5" />
-                {leaseBusy ? 'Removing...' : 'Unpin Lease'}
+                {leaseBusy ? 'Removing...' : 'Unbind Lease'}
               </button>
             </div>
           </div>

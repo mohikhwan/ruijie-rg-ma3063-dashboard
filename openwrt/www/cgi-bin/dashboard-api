@@ -8,28 +8,31 @@ local ok_nixio, nixio_fs = pcall(require, "nixio.fs")
 
 pcall(function() cjson.encode_empty_table_as_object(false) end)
 
-local SERVERS_FILE = "/etc/dashboard/servers.json"
-local CAMERAS_FILE = "/etc/dashboard/cameras.json"
-local ALERTS_FILE = "/etc/dashboard/alerts.json"
-local KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json"
-local DHCP_ACL_FILE = "/etc/dashboard/dhcp-acl.json"
-local DEVICE_META_FILE = "/etc/dashboard/device-meta.json"
-local ALERT_MONITOR_BIN = "/usr/sbin/dashboard-alert-monitor"
-local CRONTAB_FILE = "/etc/crontabs/root"
-local ISP_CACHE_FILE = "/tmp/dashboard-isp.json"
-local ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json"
-local ISP_HISTORY_FILE = "/tmp/dashboard-isp-history.json"
-local WAN_STATE_FILE = "/tmp/dashboard-wan-state.json"
-local WAN_EVENTS_FILE = "/etc/dashboard/wan-events.json"
-local ISP_HEALTH_TTL = 30
-local NET_STATE_FILE = "/tmp/dashboard-net.json"
-local CPU_STATE_FILE = "/tmp/dashboard-cpu.json"
-local PROC_CPU_STATE_FILE = "/tmp/dashboard-proc-cpu.json"
-local PROBE_CACHE_FILE = "/tmp/dashboard-probes-cache.json"
-local PROBE_CACHE_TTL = 8
-local SESSION_DIR = "/tmp/dashboard-sessions"
-local AUTH_FAIL_FILE = "/tmp/dashboard-auth-fail.json"
-local SESSION_TTL = 86400
+local CFG = {
+	SERVERS_FILE = "/etc/dashboard/servers.json",
+	CAMERAS_FILE = "/etc/dashboard/cameras.json",
+	ALERTS_FILE = "/etc/dashboard/alerts.json",
+	KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json",
+	DHCP_ACL_FILE = "/etc/dashboard/dhcp-acl.json",
+	DEVICE_META_FILE = "/etc/dashboard/device-meta.json",
+	PORT_STATE_FILE = "/etc/dashboard/port-state.json",
+	ALERT_MONITOR_BIN = "/usr/sbin/dashboard-alert-monitor",
+	CRONTAB_FILE = "/etc/crontabs/root",
+	ISP_CACHE_FILE = "/tmp/dashboard-isp.json",
+	ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json",
+	ISP_HISTORY_FILE = "/tmp/dashboard-isp-history.json",
+	WAN_STATE_FILE = "/tmp/dashboard-wan-state.json",
+	WAN_EVENTS_FILE = "/etc/dashboard/wan-events.json",
+	ISP_HEALTH_TTL = 30,
+	NET_STATE_FILE = "/tmp/dashboard-net.json",
+	CPU_STATE_FILE = "/tmp/dashboard-cpu.json",
+	PROC_CPU_STATE_FILE = "/tmp/dashboard-proc-cpu.json",
+	PROBE_CACHE_FILE = "/tmp/dashboard-probes-cache.json",
+	PROBE_CACHE_TTL = 8,
+	SESSION_DIR = "/tmp/dashboard-sessions",
+	AUTH_FAIL_FILE = "/tmp/dashboard-auth-fail.json",
+	SESSION_TTL = 86400,
+}
 
 local function trim(s)
 	if not s then return "" end
@@ -77,7 +80,7 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -172,7 +175,7 @@ end
 local function get_active_session()
 	local token = extract_token()
 	if not token then return nil, nil end
-	local path = SESSION_DIR .. "/" .. token
+	local path = CFG.SESSION_DIR .. "/" .. token
 	local data = read_json(path)
 	if not data or not data.user or not data.expires then
 		return nil, nil
@@ -186,17 +189,17 @@ local function get_active_session()
 end
 
 local function create_session(username)
-	os.execute("mkdir -p " .. SESSION_DIR .. " && chmod 700 " .. SESSION_DIR)
+	os.execute("mkdir -p " .. CFG.SESSION_DIR .. " && chmod 700 " .. CFG.SESSION_DIR)
 	local token = generate_token()
-	local expires = os.time() + SESSION_TTL
-	local path = SESSION_DIR .. "/" .. token
+	local expires = os.time() + CFG.SESSION_TTL
+	local path = CFG.SESSION_DIR .. "/" .. token
 	write_file(path, cjson.encode({ user = username, expires = expires }))
 	os.execute("chmod 600 " .. path)
 	return token
 end
 
 local function check_rate_limit(remote_ip)
-	local fails = read_json(AUTH_FAIL_FILE) or {}
+	local fails = read_json(CFG.AUTH_FAIL_FILE) or {}
 	local entry = fails[remote_ip]
 	local now = os.time()
 	if entry and entry.blocked_until and tonumber(entry.blocked_until) > now then
@@ -206,7 +209,7 @@ local function check_rate_limit(remote_ip)
 end
 
 local function record_auth_failure(remote_ip)
-	local fails = read_json(AUTH_FAIL_FILE) or {}
+	local fails = read_json(CFG.AUTH_FAIL_FILE) or {}
 	local now = os.time()
 	local entry = fails[remote_ip] or { count = 0, first = now }
 	if now - (tonumber(entry.first) or now) > 300 then
@@ -218,14 +221,14 @@ local function record_auth_failure(remote_ip)
 		entry.count = 0
 	end
 	fails[remote_ip] = entry
-	write_file(AUTH_FAIL_FILE, cjson.encode(fails))
+	write_file(CFG.AUTH_FAIL_FILE, cjson.encode(fails))
 end
 
 local function clear_auth_failures(remote_ip)
-	local fails = read_json(AUTH_FAIL_FILE)
+	local fails = read_json(CFG.AUTH_FAIL_FILE)
 	if fails and fails[remote_ip] then
 		fails[remote_ip] = nil
-		write_file(AUTH_FAIL_FILE, cjson.encode(fails))
+		write_file(CFG.AUTH_FAIL_FILE, cjson.encode(fails))
 	end
 end
 
@@ -268,8 +271,8 @@ local function read_cpu_percent()
 	local total = user + nice + sys + idle + iowait + irq + softirq
 	local idle_all = idle + iowait
 
-	local prev = read_json(CPU_STATE_FILE)
-	write_file(CPU_STATE_FILE, cjson.encode({ total = total, idle = idle_all }))
+	local prev = read_json(CFG.CPU_STATE_FILE)
+	write_file(CFG.CPU_STATE_FILE, cjson.encode({ total = total, idle = idle_all }))
 
 	if not prev or not prev.total or total <= prev.total then return 0 end
 	local diff_total = total - prev.total
@@ -374,9 +377,9 @@ end
 
 local function read_isp()
 	local now = os.time()
-	local mtime = file_mtime(ISP_CACHE_FILE)
+	local mtime = file_mtime(CFG.ISP_CACHE_FILE)
 	if mtime and (now - mtime) < 600 then
-		local cached = read_json(ISP_CACHE_FILE)
+		local cached = read_json(CFG.ISP_CACHE_FILE)
 		if cached and cached.publicIp then
 			return cached
 		end
@@ -409,7 +412,7 @@ local function read_isp()
 	local ms = ping_out:match("time=([0-9%.]+)")
 	info.latencyMs = ms and round_int(tonumber(ms)) or 0
 
-	write_file(ISP_CACHE_FILE, cjson.encode(info))
+	write_file(CFG.ISP_CACHE_FILE, cjson.encode(info))
 	return info
 end
 
@@ -435,14 +438,14 @@ local function update_wan_events(net_dump)
 		end
 	end
 
-	local prev = read_json(WAN_STATE_FILE)
-	local events = read_json(WAN_EVENTS_FILE)
+	local prev = read_json(CFG.WAN_STATE_FILE)
+	local events = read_json(CFG.WAN_EVENTS_FILE)
 	if type(events) ~= "table" then events = {} end
 
 	local changed = false
 	local now_str = run_cmd('date "+%Y-%m-%d %H:%M:%S"')
 	if not prev then
-		write_file(WAN_STATE_FILE, cjson.encode({ up = wan_up, ip = wan_ip }))
+		write_file(CFG.WAN_STATE_FILE, cjson.encode({ up = wan_up, ip = wan_ip }))
 		if #events == 0 then
 			events[1] = {
 				time = now_str,
@@ -450,7 +453,7 @@ local function update_wan_events(net_dump)
 				detail = wan_up and ("WAN active" .. (wan_ip ~= "" and (" (" .. wan_ip .. ")") or "")) or "WAN interface down",
 			}
 			os.execute("mkdir -p /etc/dashboard")
-			write_file(WAN_EVENTS_FILE, cjson.encode(events))
+			write_file(CFG.WAN_EVENTS_FILE, cjson.encode(events))
 		end
 	elseif prev.up ~= wan_up then
 		changed = true
@@ -470,9 +473,9 @@ local function update_wan_events(net_dump)
 
 	if changed then
 		while #events > 20 do table.remove(events) end
-		write_file(WAN_STATE_FILE, cjson.encode({ up = wan_up, ip = wan_ip }))
+		write_file(CFG.WAN_STATE_FILE, cjson.encode({ up = wan_up, ip = wan_ip }))
 		os.execute("mkdir -p /etc/dashboard")
-		write_file(WAN_EVENTS_FILE, cjson.encode(events))
+		write_file(CFG.WAN_EVENTS_FILE, cjson.encode(events))
 	end
 
 	return wan_up, wan_gw, events
@@ -481,9 +484,9 @@ end
 local function probe_isp_health(net_dump, force)
 	local wan_up, wan_gw, wan_events = update_wan_events(net_dump)
 	local now = os.time()
-	local mtime = file_mtime(ISP_HEALTH_CACHE)
-	if not force and mtime and (now - mtime) < ISP_HEALTH_TTL then
-		local cached = read_json(ISP_HEALTH_CACHE)
+	local mtime = file_mtime(CFG.ISP_HEALTH_CACHE)
+	if not force and mtime and (now - mtime) < CFG.ISP_HEALTH_TTL then
+		local cached = read_json(CFG.ISP_HEALTH_CACHE)
 		if cached and type(cached.targets) == "table" then
 			cached.wanEvents = wan_events
 			return cached
@@ -552,7 +555,7 @@ local function probe_isp_health(net_dump, force)
 		overall = (avg_loss == 0 and avg_lat < 85) and "healthy" or "degraded"
 	end
 
-	local history = read_json(ISP_HISTORY_FILE)
+	local history = read_json(CFG.ISP_HISTORY_FILE)
 	if type(history) ~= "table" then history = {} end
 	history[#history + 1] = {
 		time = run_cmd('date "+%H:%M:%S"'),
@@ -560,7 +563,7 @@ local function probe_isp_health(net_dump, force)
 		lossPercent = avg_loss,
 	}
 	while #history > 48 do table.remove(history, 1) end
-	write_file(ISP_HISTORY_FILE, fix_empty_arrays(cjson.encode(history)))
+	write_file(CFG.ISP_HISTORY_FILE, fix_empty_arrays(cjson.encode(history)))
 
 	local health = {
 		overallStatus = overall,
@@ -572,7 +575,7 @@ local function probe_isp_health(net_dump, force)
 		history = history,
 		wanEvents = wan_events,
 	}
-	write_file(ISP_HEALTH_CACHE, fix_empty_arrays(cjson.encode(health)))
+	write_file(CFG.ISP_HEALTH_CACHE, fix_empty_arrays(cjson.encode(health)))
 	return health
 end
 
@@ -588,14 +591,14 @@ local function read_net_rates()
 			for n in rest:gmatch("%d+") do
 				nums[#nums + 1] = tonumber(n)
 			end
-			if #nums >= 9 then
-				curr[dev] = { rx = nums[1], tx = nums[9] }
+			if #nums >= 10 then
+				curr[dev] = { rx = nums[1], rxPkts = nums[2], tx = nums[9], txPkts = nums[10] }
 			end
 		end
 	end
 
-	local prev = read_json(NET_STATE_FILE)
-	write_file(NET_STATE_FILE, cjson.encode({ ts = now, devs = curr }))
+	local prev = read_json(CFG.NET_STATE_FILE)
+	write_file(CFG.NET_STATE_FILE, cjson.encode({ ts = now, devs = curr }))
 
 	local rates = {}
 	local dt = (prev and prev.ts and now > prev.ts) and (now - prev.ts) or 1
@@ -608,6 +611,8 @@ local function read_net_rates()
 			txMbps = tonumber(string.format("%.2f", (tx_bps * 8.0) / 1000000.0)),
 			rxTotalGb = tonumber(string.format("%.2f", val.rx / 1073741824.0)),
 			txTotalGb = tonumber(string.format("%.2f", val.tx / 1073741824.0)),
+			rxPackets = val.rxPkts or 0,
+			txPackets = val.txPkts or 0,
 		}
 	end
 	return rates
@@ -688,7 +693,7 @@ local function sanitize_meta_text(raw, max_len)
 end
 
 local function load_known_devices(clients_for_seed)
-	local known = read_json(KNOWN_DEVICES_FILE)
+	local known = read_json(CFG.KNOWN_DEVICES_FILE)
 	if type(known) == "table" then
 		return known
 	end
@@ -706,7 +711,7 @@ local function load_known_devices(clients_for_seed)
 		end
 	end
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
+	write_file(CFG.KNOWN_DEVICES_FILE, cjson.encode(known))
 	return known
 end
 
@@ -960,7 +965,7 @@ local function sanitize_acl_note(raw_note)
 end
 
 local function load_dhcp_acl_file()
-	local data = read_json(DHCP_ACL_FILE)
+	local data = read_json(CFG.DHCP_ACL_FILE)
 	if type(data) ~= "table" then return nil end
 	local list = {}
 	if type(data.blacklist) == "table" then
@@ -995,7 +1000,7 @@ local function save_dhcp_acl_file(mode, blacklist)
 			}
 		end
 	end
-	write_file(DHCP_ACL_FILE, fix_empty_arrays(cjson.encode({
+	write_file(CFG.DHCP_ACL_FILE, fix_empty_arrays(cjson.encode({
 		mode = mode,
 		blacklist = clean_list,
 	})))
@@ -1095,6 +1100,35 @@ local function read_dhcp_access_control(clients, static_leases, ignored_hosts)
 	}, by_mac
 end
 
+local function mark_device_trusted(mac_raw, hostname, ip)
+	if not is_valid_mac(mac_raw) then return end
+	local mac = format_mac_colon(mac_raw)
+	local known = read_json(CFG.KNOWN_DEVICES_FILE)
+	if type(known) ~= "table" then known = {} end
+	if known[mac] then
+		if hostname and hostname ~= "" and known[mac].hostname == known[mac].ip then
+			known[mac].hostname = hostname
+		end
+		if ip and ip ~= "" then
+			known[mac].ip = ip
+		end
+	else
+		known[mac] = {
+			mac = mac,
+			hostname = (hostname and hostname ~= "") and hostname or (ip and ip ~= "" and ip or mac),
+			ip = ip or "",
+			trustedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ"),
+		}
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.KNOWN_DEVICES_FILE, cjson.encode(known))
+end
+
+local function commit_and_reload_dhcp()
+	os.execute("uci commit dhcp >/dev/null 2>&1 && sync")
+	os.execute("(/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1) &")
+end
+
 local function sync_dhcp_acl_to_uci(mode, blacklist, skip_reload)
 	if mode ~= "disabled" and mode ~= "blacklist" and mode ~= "whitelist" then
 		return false, "Invalid DHCP access control mode"
@@ -1157,7 +1191,7 @@ local function sync_dhcp_acl_to_uci(mode, blacklist, skip_reload)
 	save_dhcp_acl_file(mode, blacklist)
 
 	if not skip_reload then
-		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
+		commit_and_reload_dhcp()
 	end
 	return true, nil
 end
@@ -1205,9 +1239,10 @@ local function upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
 	end
 
 	remove_mac_from_blacklist_file(target_key)
+	mark_device_trusted(mac, name ~= "" and name or ip, ip)
 
 	if not skip_reload then
-		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
+		commit_and_reload_dhcp()
 	end
 	return true, {
 		sectionId = sec,
@@ -1318,10 +1353,10 @@ local function read_clients(static_by_mac)
 		clients[#clients + 1] = by_mac[key]
 	end
 	local known = load_known_devices(clients)
-	local device_meta = read_json(DEVICE_META_FILE)
+	local device_meta = read_json(CFG.DEVICE_META_FILE)
 	for _, c in ipairs(clients) do
-		c.trusted = (known[c.mac] ~= nil)
 		local sl = static_by_mac[normalize_mac_key(c.mac)]
+		c.trusted = (known[c.mac] ~= nil) or (sl ~= nil)
 		if sl then
 			c.staticLease = true
 			c.staticLeaseIp = sl.ip
@@ -1396,7 +1431,7 @@ end
 
 local function read_processes(cpu_cores)
 	local out = run_cmd("ps 2>/dev/null")
-	local prev = read_json(PROC_CPU_STATE_FILE) or {}
+	local prev = read_json(CFG.PROC_CPU_STATE_FILE) or {}
 	local prev_total = tonumber(prev.total) or 0
 	local prev_procs = type(prev.procs) == "table" and prev.procs or {}
 	local curr_total = read_total_jiffies()
@@ -1435,7 +1470,7 @@ local function read_processes(cpu_cores)
 		end
 	end
 
-	write_file(PROC_CPU_STATE_FILE, cjson.encode({ total = curr_total, procs = curr_procs }))
+	write_file(CFG.PROC_CPU_STATE_FILE, cjson.encode({ total = curr_total, procs = curr_procs }))
 
 	table.sort(all, function(a, b)
 		if a.cpuPercent ~= b.cpuPercent then return a.cpuPercent > b.cpuPercent end
@@ -1654,6 +1689,7 @@ local function probe_cameras_parallel(cameras)
 end
 
 -- Main CGI dispatcher
+local function handle_cgi_request()
 local method = os.getenv("REQUEST_METHOD") or "GET"
 if method == "OPTIONS" then
 	send_json({ ok = true })
@@ -1699,7 +1735,7 @@ if action == "login" then
 	if verify_system_user(username, password) then
 		clear_auth_failures(remote_ip)
 		local token = create_session(username)
-		local cookie = "Set-Cookie: dash_sid=" .. token .. "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" .. tostring(SESSION_TTL)
+		local cookie = "Set-Cookie: dash_sid=" .. token .. "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" .. tostring(CFG.SESSION_TTL)
 		send_json({ ok = true, authenticated = true, username = username }, "200 OK", { cookie })
 	else
 		record_auth_failure(remote_ip)
@@ -1711,7 +1747,7 @@ end
 if action == "logout" then
 	local _, token = get_active_session()
 	if token then
-		os.remove(SESSION_DIR .. "/" .. token)
+		os.remove(CFG.SESSION_DIR .. "/" .. token)
 	end
 	local clear_cookie = "Set-Cookie: dash_sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
 	send_json({ ok = true, authenticated = false }, "200 OK", { clear_cookie })
@@ -1744,11 +1780,11 @@ if action == "reboot_router" then
 end
 
 if action == "export_backup" then
-	local servers = read_json(SERVERS_FILE) or {}
-	local cameras = read_json(CAMERAS_FILE) or {}
-	local alerts = read_json(ALERTS_FILE)
-	local known_devices = read_json(KNOWN_DEVICES_FILE)
-	local device_meta = read_json(DEVICE_META_FILE)
+	local servers = read_json(CFG.SERVERS_FILE) or {}
+	local cameras = read_json(CFG.CAMERAS_FILE) or {}
+	local alerts = read_json(CFG.ALERTS_FILE)
+	local known_devices = read_json(CFG.KNOWN_DEVICES_FILE)
+	local device_meta = read_json(CFG.DEVICE_META_FILE)
 	local static_leases, _, ignored_hosts = read_dhcp_hosts()
 	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
 	send_json({
@@ -1781,23 +1817,23 @@ if action == "import_backup" then
 	local restored = {}
 	local dhcp_changed = false
 	if type(parsed.servers) == "table" then
-		write_file(SERVERS_FILE, fix_empty_arrays(cjson.encode(parsed.servers)))
+		write_file(CFG.SERVERS_FILE, fix_empty_arrays(cjson.encode(parsed.servers)))
 		restored[#restored + 1] = "servers"
 	end
 	if type(parsed.cameras) == "table" then
-		write_file(CAMERAS_FILE, fix_empty_arrays(cjson.encode(parsed.cameras)))
+		write_file(CFG.CAMERAS_FILE, fix_empty_arrays(cjson.encode(parsed.cameras)))
 		restored[#restored + 1] = "cameras"
 	end
 	if type(parsed.alerts) == "table" then
-		write_file(ALERTS_FILE, cjson.encode(parsed.alerts))
+		write_file(CFG.ALERTS_FILE, cjson.encode(parsed.alerts))
 		restored[#restored + 1] = "alerts"
 	end
 	if type(parsed.knownDevices) == "table" then
-		write_file(KNOWN_DEVICES_FILE, cjson.encode(parsed.knownDevices))
+		write_file(CFG.KNOWN_DEVICES_FILE, cjson.encode(parsed.knownDevices))
 		restored[#restored + 1] = "knownDevices"
 	end
 	if type(parsed.deviceMeta) == "table" then
-		write_file(DEVICE_META_FILE, cjson.encode(parsed.deviceMeta))
+		write_file(CFG.DEVICE_META_FILE, cjson.encode(parsed.deviceMeta))
 		restored[#restored + 1] = "deviceMeta"
 	end
 	if type(parsed.staticLeases) == "table" and #parsed.staticLeases > 0 then
@@ -1837,10 +1873,11 @@ if action == "import_backup" then
 		end
 	end
 	if dhcp_changed then
-		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1")
+		commit_and_reload_dhcp()
+	else
+		os.execute("sync")
 	end
-	os.remove(PROBE_CACHE_FILE)
-	os.execute("sync")
+	os.remove(CFG.PROBE_CACHE_FILE)
 	send_json({ ok = true, restored = restored })
 	os.exit(0)
 end
@@ -1896,7 +1933,7 @@ if action == "unbind_static_lease" then
 		os.exit(0)
 	end
 	os.execute("uci delete " .. shell_quote("dhcp." .. target.sectionId) .. " >/dev/null 2>&1")
-	os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
+	commit_and_reload_dhcp()
 	send_json({ ok = true, mac = target.mac, sectionId = target.sectionId })
 	os.exit(0)
 end
@@ -2109,9 +2146,118 @@ if action == "whitelist_all_clients" then
 	end
 
 	if added > 0 then
-		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
+		commit_and_reload_dhcp()
 	end
 	send_json({ ok = true, added = added, skipped = skipped })
+	os.exit(0)
+end
+
+if action == "set_switch_port_state" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local port_id = tonumber(payload.portId)
+	if not port_id or port_id < 1 or port_id > 8 or math.floor(port_id) ~= port_id then
+		send_json({ ok = false, error = "Invalid switch port ID" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local enabled = (payload.enabled == true)
+
+	if not enabled then
+		local static_leases, static_by_mac, ignored_hosts = read_dhcp_hosts()
+		local clients = read_clients(static_by_mac)
+		local acl = read_dhcp_access_control(clients, static_leases, ignored_hosts)
+		local admin_key = acl.adminMac and normalize_mac_key(acl.adminMac) or ""
+		for _, c in ipairs(clients) do
+			local is_admin = (admin_key ~= "" and normalize_mac_key(c.mac) == admin_key) or (acl.adminIp ~= nil and c.ip == acl.adminIp)
+			if is_admin and c.connectionType == "lan" and tonumber(c.port) == port_id then
+				send_json({
+					ok = false,
+					error = "Cannot disable Port " .. tostring(port_id) .. " because your current admin device is connected to it.",
+				}, "403 Forbidden")
+				os.exit(0)
+			end
+		end
+	end
+
+	local applied_method = "none"
+	local has_ssdk = (trim(run_cmd("which ssdk_sh 2>/dev/null")) ~= "")
+	local has_swconfig = (trim(run_cmd("which swconfig 2>/dev/null")) ~= "")
+
+	if has_ssdk then
+		local mode_cmd = enabled and "enable" or "disable"
+		local pwr_cmd = enabled and "poweron" or "poweroff"
+		os.execute("ssdk_sh port adminMode set " .. tostring(port_id) .. " " .. mode_cmd .. " </dev/null >/dev/null 2>&1")
+		os.execute("ssdk_sh port " .. pwr_cmd .. " set " .. tostring(port_id) .. " </dev/null >/dev/null 2>&1")
+		applied_method = "ssdk_sh"
+	elseif has_swconfig then
+		local sw_dev = (port_id == 1) and "switch0" or "switch1"
+		local sw_port = (port_id == 1) and 1 or (port_id - 1)
+		local dis_val = enabled and "0" or "1"
+		os.execute("swconfig dev " .. sw_dev .. " port " .. tostring(sw_port) .. " set disable " .. dis_val .. " </dev/null >/dev/null 2>&1")
+		os.execute("swconfig dev " .. sw_dev .. " set apply </dev/null >/dev/null 2>&1")
+		applied_method = "swconfig"
+	end
+
+	local netdev_candidates = {}
+	if port_id == 1 then
+		netdev_candidates = { "wan", "eth0" }
+	else
+		netdev_candidates = { "lan" .. tostring(port_id - 1), "eth" .. tostring(port_id - 1) }
+	end
+	for _, dev_name in ipairs(netdev_candidates) do
+		if read_file("/sys/class/net/" .. dev_name .. "/operstate") then
+			local link_state = enabled and "up" or "down"
+			os.execute("(ip link set " .. shell_quote(dev_name) .. " " .. link_state .. " || ifconfig " .. shell_quote(dev_name) .. " " .. link_state .. ") </dev/null >/dev/null 2>&1")
+			if applied_method == "none" then applied_method = "netdev:" .. dev_name end
+			break
+		end
+	end
+
+	local state_map = read_json(CFG.PORT_STATE_FILE)
+	if type(state_map) ~= "table" then state_map = {} end
+	if enabled then
+		state_map[tostring(port_id)] = nil
+	else
+		state_map[tostring(port_id)] = true
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.PORT_STATE_FILE, cjson.encode(state_map))
+	os.execute("sync")
+	send_json({ ok = true, portId = port_id, enabled = enabled, method = applied_method })
+	os.exit(0)
+end
+
+if action == "set_interface_state" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" or type(payload.id) ~= "string" then
+		send_json({ ok = false, error = "Interface id is required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local iface_id = trim(payload.id)
+	if not iface_id:match("^[%w_%-]+$") then
+		send_json({ ok = false, error = "Invalid interface id" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local enabled = (payload.enabled == true)
+	if not enabled and (iface_id == "lan" or iface_id == "loopback") then
+		send_json({ ok = false, error = "Cannot turn off the LAN management interface." }, "403 Forbidden")
+		os.exit(0)
+	end
+	local exists = trim(run_cmd("uci -q get " .. shell_quote("network." .. iface_id) .. " 2>/dev/null"))
+	if exists == "" then
+		send_json({ ok = false, error = "Network interface '" .. iface_id .. "' not found" }, "404 Not Found")
+		os.exit(0)
+	end
+	local cmd = enabled and "ifup" or "ifdown"
+	os.execute("(" .. cmd .. " " .. shell_quote(iface_id) .. " </dev/null >/dev/null 2>&1) &")
+	send_json({ ok = true, id = iface_id, enabled = enabled })
 	os.exit(0)
 end
 
@@ -2136,7 +2282,7 @@ if action == "save_device_meta" then
 		icon = payload.icon
 	end
 
-	local device_meta = read_json(DEVICE_META_FILE)
+	local device_meta = read_json(CFG.DEVICE_META_FILE)
 	if type(device_meta) ~= "table" then
 		device_meta = {}
 	end
@@ -2153,7 +2299,7 @@ if action == "save_device_meta" then
 	end
 
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(DEVICE_META_FILE, cjson.encode(device_meta))
+	write_file(CFG.DEVICE_META_FILE, cjson.encode(device_meta))
 	os.execute("sync")
 	send_json({ ok = true, mac = mac, meta = device_meta[mac] })
 	os.exit(0)
@@ -2168,7 +2314,7 @@ if action == "trust_device" then
 		os.exit(0)
 	end
 	local mac = format_mac_colon(payload.mac)
-	local known = read_json(KNOWN_DEVICES_FILE) or {}
+	local known = read_json(CFG.KNOWN_DEVICES_FILE) or {}
 	known[mac] = {
 		mac = mac,
 		hostname = tostring(payload.hostname or mac),
@@ -2176,7 +2322,7 @@ if action == "trust_device" then
 		trustedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ"),
 	}
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
+	write_file(CFG.KNOWN_DEVICES_FILE, cjson.encode(known))
 	os.execute("sync")
 	send_json({ ok = true, mac = mac })
 	os.exit(0)
@@ -2191,10 +2337,10 @@ if action == "untrust_device" then
 		os.exit(0)
 	end
 	local mac = format_mac_colon(payload.mac)
-	local known = read_json(KNOWN_DEVICES_FILE) or {}
+	local known = read_json(CFG.KNOWN_DEVICES_FILE) or {}
 	known[mac] = nil
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
+	write_file(CFG.KNOWN_DEVICES_FILE, cjson.encode(known))
 	os.execute("sync")
 	send_json({ ok = true, mac = mac })
 	os.exit(0)
@@ -2202,7 +2348,7 @@ end
 
 if action == "trust_all_devices" then
 	local clients = read_clients()
-	local known = read_json(KNOWN_DEVICES_FILE) or {}
+	local known = read_json(CFG.KNOWN_DEVICES_FILE) or {}
 	local now_iso = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
 	local count = 0
 	for _, c in ipairs(clients) do
@@ -2217,14 +2363,14 @@ if action == "trust_all_devices" then
 		end
 	end
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
+	write_file(CFG.KNOWN_DEVICES_FILE, cjson.encode(known))
 	os.execute("sync")
 	send_json({ ok = true, count = count })
 	os.exit(0)
 end
 
 if action == "get_alerts" then
-	local cfg = read_json(ALERTS_FILE) or {
+	local cfg = read_json(CFG.ALERTS_FILE) or {
 		enabled = false,
 		provider = "telegram",
 		telegramBotToken = "",
@@ -2258,9 +2404,9 @@ if action == "save_alerts" then
 		os.exit(0)
 	end
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(ALERTS_FILE, cjson.encode(parsed))
+	write_file(CFG.ALERTS_FILE, cjson.encode(parsed))
 	-- Sync cron job cleanly
-	local cron_raw = read_file(CRONTAB_FILE) or ""
+	local cron_raw = read_file(CFG.CRONTAB_FILE) or ""
 	local kept = {}
 	for line in cron_raw:gmatch("[^\n]+") do
 		if not line:find("dashboard%-alert%-monitor") then
@@ -2268,16 +2414,16 @@ if action == "save_alerts" then
 		end
 	end
 	if parsed.enabled then
-		kept[#kept + 1] = "*/5 * * * * " .. ALERT_MONITOR_BIN
+		kept[#kept + 1] = "*/5 * * * * " .. CFG.ALERT_MONITOR_BIN
 	end
-	write_file(CRONTAB_FILE, table.concat(kept, "\n") .. "\n")
+	write_file(CFG.CRONTAB_FILE, table.concat(kept, "\n") .. "\n")
 	os.execute("/etc/init.d/cron reload >/dev/null 2>&1; sync")
 	send_json({ ok = true })
 	os.exit(0)
 end
 
 if action == "test_alert" then
-	local out = run_cmd(ALERT_MONITOR_BIN .. " --test 2>&1")
+	local out = run_cmd(CFG.ALERT_MONITOR_BIN .. " --test 2>&1")
 	local ok, parsed = pcall(cjson.decode, out)
 	if ok and type(parsed) == "table" then
 		send_json(parsed, parsed.ok and "200 OK" or "400 Bad Request")
@@ -2311,8 +2457,8 @@ if action == "save_servers" then
 		os.exit(0)
 	end
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(SERVERS_FILE, fix_empty_arrays(body))
-	os.remove(PROBE_CACHE_FILE)
+	write_file(CFG.SERVERS_FILE, fix_empty_arrays(body))
+	os.remove(CFG.PROBE_CACHE_FILE)
 	send_json({ ok = true, count = #parsed })
 	os.exit(0)
 end
@@ -2326,21 +2472,24 @@ if action == "save_cameras" then
 		os.exit(0)
 	end
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(CAMERAS_FILE, fix_empty_arrays(body))
-	os.remove(PROBE_CACHE_FILE)
+	write_file(CFG.CAMERAS_FILE, fix_empty_arrays(body))
+	os.remove(CFG.PROBE_CACHE_FILE)
 	send_json({ ok = true, count = #parsed })
 	os.exit(0)
 end
 
 local function read_switch_ports()
 	local ports = {}
+	local disabled_ports = read_json(CFG.PORT_STATE_FILE)
+	if type(disabled_ports) ~= "table" then disabled_ports = {} end
 	local raw = read_file("/tmp/portstatus")
 	if raw and raw ~= "" then
 		for line in raw:gmatch("[^\r\n]+") do
 			local id_s, attr, link_s, speed_s, duplex_s = line:match("^%s*(%d+)%s+(%S+)%s+(%d+)%s+(%d+)%s+(%d+)")
 			if id_s then
 				local id = tonumber(id_s)
-				local connected = (tonumber(link_s) == 1)
+				local enabled = (disabled_ports[tostring(id)] ~= true)
+				local connected = enabled and (tonumber(link_s) == 1)
 				local speed = connected and (tonumber(speed_s) or 0) or 0
 				local duplex = (tonumber(duplex_s) == 1) and "full" or "half"
 				ports[#ports + 1] = {
@@ -2348,6 +2497,7 @@ local function read_switch_ports()
 					label = "Port " .. tostring(id),
 					role = attr or (id == 1 and "WAN" or "LAN"),
 					connected = connected,
+					enabled = enabled,
 					speedMbps = speed,
 					duplex = connected and duplex or nil,
 				}
@@ -2362,13 +2512,15 @@ local function read_switch_ports()
 
 	-- Fallback via swconfig switch0 (WAN) + switch1 (LAN) if /tmp/portstatus is unavailable
 	local sw0 = run_cmd("swconfig dev switch0 show 2>/dev/null")
-	local wan_up = sw0:match("port:1%s+link:up") ~= nil
+	local wan_en = (disabled_ports["1"] ~= true)
+	local wan_up = wan_en and (sw0:match("port:1%s+link:up") ~= nil)
 	local wan_spd = tonumber(sw0:match("port:1%s+link:up%s+speed:(%d+)")) or 0
 	ports[#ports + 1] = {
 		id = 1,
 		label = "Port 1",
 		role = "WAN",
 		connected = wan_up,
+		enabled = wan_en,
 		speedMbps = wan_up and wan_spd or 0,
 		duplex = wan_up and "full" or nil,
 	}
@@ -2377,18 +2529,26 @@ local function read_switch_ports()
 	for idx = 1, 3 do
 		local pat = "port:" .. tostring(idx) .. "%s+link:(%S+)([^\r\n]*)"
 		local st, rest = sw1:match(pat)
-		local up = (st == "up")
+		local pid = idx + 1
+		local en = (disabled_ports[tostring(pid)] ~= true)
+		local up = en and (st == "up")
 		local spd = up and (tonumber((rest or ""):match("speed:(%d+)")) or 0) or 0
 		ports[#ports + 1] = {
-			id = idx + 1,
-			label = "Port " .. tostring(idx + 1),
+			id = pid,
+			label = "Port " .. tostring(pid),
 			role = "LAN",
 			connected = up,
+			enabled = en,
 			speedMbps = spd,
 			duplex = up and "full" or nil,
 		}
 	end
 	return ports
+end
+
+if action ~= "overview" then
+	send_json({ ok = false, error = "Unknown API action: " .. tostring(action) }, "400 Bad Request")
+	os.exit(0)
 end
 
 -- Overview payload
@@ -2414,6 +2574,29 @@ local rates = read_net_rates()
 local ifaces = {}
 local router_ip = "192.168.1.1"
 
+local function read_iface_mac(dev)
+	if type(dev) ~= "string" or not dev:match("^[%w%._%-]+$") then return nil end
+	local raw = trim(read_file("/sys/class/net/" .. dev .. "/address") or "")
+	if is_valid_mac(raw) then
+		return string.upper(raw)
+	end
+	return nil
+end
+
+local function read_bridge_members(dev)
+	if type(dev) ~= "string" or not dev:match("^[%w%._%-]+$") then return {} end
+	local out = run_cmd("ls -1 /sys/class/net/" .. shell_quote(dev) .. "/brif 2>/dev/null")
+	local members = {}
+	for line in out:gmatch("[^\r\n]+") do
+		local m = trim(line)
+		if m ~= "" then
+			members[#members + 1] = m
+		end
+	end
+	table.sort(members)
+	return members
+end
+
 for _, iface in ipairs(net_dump.interface or {}) do
 	if iface.interface ~= "loopback" then
 		local dev = iface.l3_device or iface.device or iface.interface
@@ -2423,7 +2606,15 @@ for _, iface in ipairs(net_dump.interface or {}) do
 		if iface.interface == "lan" and ipv4_obj and ipv4_obj.address then
 			router_ip = ipv4_obj.address
 		end
-		local r = rates[dev] or { rxMbps = 0, txMbps = 0, rxTotalGb = 0, txTotalGb = 0 }
+		local gw = nil
+		for _, rt in ipairs(iface.route or {}) do
+			if rt.target == "0.0.0.0" and tonumber(rt.mask) == 0 and rt.nexthop then
+				gw = tostring(rt.nexthop)
+				break
+			end
+		end
+		local r = rates[dev] or { rxMbps = 0, txMbps = 0, rxTotalGb = 0, txTotalGb = 0, rxPackets = 0, txPackets = 0 }
+		local members = read_bridge_members(dev)
 		ifaces[#ifaces + 1] = {
 			id = iface.interface,
 			name = string.upper(iface.interface),
@@ -2431,24 +2622,29 @@ for _, iface in ipairs(net_dump.interface or {}) do
 			protocol = iface.proto or "static",
 			status = iface.up and "up" or "down",
 			ipv4 = ipv4,
+			gateway = gw,
 			rxMbps = r.rxMbps,
 			txMbps = r.txMbps,
 			rxTotalGb = r.rxTotalGb,
 			txTotalGb = r.txTotalGb,
+			rxPackets = r.rxPackets,
+			txPackets = r.txPackets,
 			uptimeSeconds = iface.uptime or 0,
+			mac = read_iface_mac(dev) or read_iface_mac(iface.device),
+			bridgeMembers = members,
 		}
 	end
 end
 
 local ct_active = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_count") or "0")) or 0
 local ct_max = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_max") or "16384")) or 16384
-local saved_servers = read_json(SERVERS_FILE) or {}
-local saved_cameras = read_json(CAMERAS_FILE) or {}
+local saved_servers = read_json(CFG.SERVERS_FILE) or {}
+local saved_cameras = read_json(CFG.CAMERAS_FILE) or {}
 local force_probe = (q.force == "1")
 local probed_servers, probed_cameras
-local probe_mtime = file_mtime(PROBE_CACHE_FILE)
-if not force_probe and probe_mtime and (os.time() - probe_mtime) < PROBE_CACHE_TTL then
-	local cached_probes = read_json(PROBE_CACHE_FILE)
+local probe_mtime = file_mtime(CFG.PROBE_CACHE_FILE)
+if not force_probe and probe_mtime and (os.time() - probe_mtime) < CFG.PROBE_CACHE_TTL then
+	local cached_probes = read_json(CFG.PROBE_CACHE_FILE)
 	if cached_probes and type(cached_probes.servers) == "table" and type(cached_probes.cameras) == "table" then
 		probed_servers = cached_probes.servers
 		probed_cameras = cached_probes.cameras
@@ -2457,7 +2653,7 @@ end
 if not probed_servers or not probed_cameras then
 	probed_servers = probe_servers_parallel(saved_servers)
 	probed_cameras = probe_cameras_parallel(saved_cameras)
-	write_file(PROBE_CACHE_FILE, fix_empty_arrays(cjson.encode({
+	write_file(CFG.PROBE_CACHE_FILE, fix_empty_arrays(cjson.encode({
 		servers = probed_servers,
 		cameras = probed_cameras,
 	})))
@@ -2519,3 +2715,11 @@ local payload = {
 }
 
 send_json(payload)
+end
+
+local ok_cgi, err_cgi = xpcall(handle_cgi_request, function(e)
+	return tostring(e)
+end)
+if not ok_cgi then
+	send_json({ ok = false, error = "Router CGI error: " .. tostring(err_cgi) }, "500 Internal Server Error")
+end

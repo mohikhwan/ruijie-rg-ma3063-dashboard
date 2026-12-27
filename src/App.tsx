@@ -33,6 +33,8 @@ import {
   saveClientDeviceMeta,
   saveSettings,
   setDhcpAclMode,
+  setNetworkInterfaceState,
+  setSwitchPortState,
   trustAllClientDevices,
   trustClientDevice,
   unbindStaticDhcpLease,
@@ -486,10 +488,10 @@ export const App: React.FC = () => {
       const label = payload.name || payload.mac
       if (payload.currentIp && payload.currentIp !== payload.ip) {
         showToast(
-          `Pinned ${label} to ${payload.ip}. Device will pick up the new IP on its next DHCP renewal or reconnect.`
+          `Bound ${label} to ${payload.ip}. Device will pick up the new IP on its next DHCP renewal or reconnect.`
         )
       } else {
-        showToast(`Static DHCP lease ${res.updated ? 'updated' : 'pinned'}: ${label} -> ${payload.ip}.`)
+        showToast(`Static DHCP lease ${res.updated ? 'updated' : 'bound'}: ${label} -> ${payload.ip}.`)
       }
       await pollNow(false)
       return { ok: true }
@@ -616,8 +618,69 @@ export const App: React.FC = () => {
     return true
   }
 
+  const handleToggleSwitchPort = async (payload: {
+    portId: number
+    enabled: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setSwitchPortState(settingsRef.current, payload)
+    if (res.ok) {
+      showToast(
+        `Port ${payload.portId} turned ${payload.enabled ? 'ON' : 'OFF'}${
+          res.method && res.method !== 'none' ? ` (${res.method})` : ''
+        }.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    showToast(res.error || `Failed to toggle Port ${payload.portId}.`)
+    return { ok: false, error: res.error }
+  }
+
+  const handleToggleInterface = async (payload: {
+    id: string
+    enabled: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setNetworkInterfaceState(settingsRef.current, payload)
+    if (res.ok) {
+      showToast(
+        `Interface ${payload.id.toUpperCase()} ${payload.enabled ? 'started (ifup)' : 'stopped (ifdown)'}.`
+      )
+      setTimeout(() => void pollNow(false), 1200)
+      return { ok: true }
+    }
+    showToast(res.error || `Failed to toggle interface ${payload.id.toUpperCase()}.`)
+    return { ok: false, error: res.error }
+  }
+
   const onlineServerCount = snapshot.servers.filter((s) => s.status !== 'offline').length
   const onlineCameraCount = snapshot.cameras.filter((c) => c.status === 'online').length
+  const effectiveRouterUrl = (() => {
+    const configured = settings.routerUrl.replace(/\/+$/, '')
+    const liveIp = snapshot.system.routerIp?.trim()
+    if (
+      snapshot.source === 'live' &&
+      liveIp &&
+      liveIp !== '192.168.1.1' &&
+      configured.includes('192.168.1.1')
+    ) {
+      return configured.replace('192.168.1.1', liveIp)
+    }
+    return configured
+  })()
+  const effectiveQuickApps = (() => {
+    const cleanOrigin = effectiveRouterUrl.replace(/\/+$/, '')
+    const hostOnly = cleanOrigin.replace(/:\d+$/, '')
+    if (cleanOrigin.includes('192.168.1.1')) return settings.quickApps
+    return settings.quickApps.map((app) => {
+      if (app.id === 'ruijie' && app.url === 'http://192.168.1.1/') {
+        return { ...app, url: `${hostOnly}/` }
+      }
+      if (app.url.startsWith('http://192.168.1.1:8088')) {
+        return { ...app, url: app.url.replace('http://192.168.1.1:8088', cleanOrigin) }
+      }
+      return app
+    })
+  })()
 
   if (authState === 'checking') {
     return (
@@ -659,7 +722,7 @@ export const App: React.FC = () => {
         onCloseMobile={() => setMobileOpen(false)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleSidebarCollapse}
-        routerUrl={settings.routerUrl}
+        routerUrl={effectiveRouterUrl}
         username={authUser}
         onLogout={() => void handleLogout()}
       />
@@ -685,7 +748,7 @@ export const App: React.FC = () => {
             routerModel={snapshot.system.model}
             routerIp={snapshot.system.routerIp}
             snapshot={snapshot}
-            quickApps={settings.quickApps}
+            quickApps={effectiveQuickApps}
             onSelectSection={setSection}
             onInspectServer={(srv) => {
               setSelectedServer(srv)
@@ -703,7 +766,7 @@ export const App: React.FC = () => {
             <OverviewView
               snapshot={snapshot}
               history={history}
-              quickApps={settings.quickApps}
+              quickApps={effectiveQuickApps}
               hidePublicIp={settings.hidePublicIp}
               onToggleHideIp={() =>
                 handleUpdateSettings({ ...settings, hidePublicIp: !settings.hidePublicIp })
@@ -799,13 +862,15 @@ export const App: React.FC = () => {
                 onRemoveDhcpBlacklist={handleRemoveDhcpBlacklist}
                 onWhitelistAllClients={handleWhitelistAllClients}
                 onSaveDeviceMeta={handleSaveDeviceMeta}
+                onToggleSwitchPort={handleToggleSwitchPort}
+                onToggleInterface={handleToggleInterface}
               />
             )}
 
             {section === 'system' && (
               <SystemView
                 snapshot={snapshot}
-                routerUrl={settings.routerUrl}
+                routerUrl={effectiveRouterUrl}
                 searchQuery={searchQuery}
                 onReconnectWan={handleReconnectWan}
                 onRebootRouter={handleRebootRouter}

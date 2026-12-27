@@ -19,6 +19,11 @@ const SETTINGS_STORAGE_KEY = 'ruijie_dashboard_settings_v1'
 const SERVERS_STORAGE_KEY = 'ruijie_dashboard_servers_v1'
 const CAMERAS_STORAGE_KEY = 'ruijie_dashboard_cameras_v1'
 
+function getEnvRouterUrl(): string {
+  const raw = import.meta.env.VITE_OPENWRT_URL
+  return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : ''
+}
+
 function getDefaultRouterOrigin(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname
@@ -26,21 +31,32 @@ function getDefaultRouterOrigin(): string {
       return window.location.origin
     }
   }
+  const envUrl = getEnvRouterUrl()
+  if (envUrl) {
+    return envUrl
+  }
   return DEFAULT_SETTINGS.routerUrl
 }
 
-function getDefaultQuickApps(): DashboardSettings['quickApps'] {
-  const origin = getDefaultRouterOrigin()
-  const hostOnly = origin.replace(/:\d+$/, '')
-  return DEFAULT_SETTINGS.quickApps.map((app) => {
-    if (app.id === 'ruijie') {
+function rewriteRouterOriginInApps(
+  apps: DashboardSettings['quickApps'],
+  origin: string
+): DashboardSettings['quickApps'] {
+  const cleanOrigin = origin.replace(/\/+$/, '')
+  const hostOnly = cleanOrigin.replace(/:\d+$/, '')
+  return apps.map((app) => {
+    if (app.id === 'ruijie' && app.url === 'http://192.168.1.1/') {
       return { ...app, url: `${hostOnly}/` }
     }
     if (app.url.startsWith('http://192.168.1.1:8088')) {
-      return { ...app, url: app.url.replace('http://192.168.1.1:8088', origin) }
+      return { ...app, url: app.url.replace('http://192.168.1.1:8088', cleanOrigin) }
     }
     return app
   })
+}
+
+function getDefaultQuickApps(): DashboardSettings['quickApps'] {
+  return rewriteRouterOriginInApps(DEFAULT_SETTINGS.quickApps, getDefaultRouterOrigin())
 }
 
 export function loadSettings(): DashboardSettings {
@@ -56,11 +72,21 @@ export function loadSettings(): DashboardSettings {
       }
     }
     const parsed = JSON.parse(raw) as Partial<DashboardSettings>
+    const savedUrl = (parsed.routerUrl || '').trim().replace(/\/+$/, '')
+    const resolvedRouterUrl =
+      !savedUrl || (savedUrl === DEFAULT_SETTINGS.routerUrl && defaultOrigin !== DEFAULT_SETTINGS.routerUrl)
+        ? defaultOrigin
+        : savedUrl
+    const resolvedQuickApps = parsed.quickApps?.length
+      ? resolvedRouterUrl !== DEFAULT_SETTINGS.routerUrl
+        ? rewriteRouterOriginInApps(parsed.quickApps, resolvedRouterUrl)
+        : parsed.quickApps
+      : defaultQuickApps
     return {
       ...DEFAULT_SETTINGS,
-      routerUrl: defaultOrigin,
       ...parsed,
-      quickApps: parsed.quickApps?.length ? parsed.quickApps : defaultQuickApps,
+      routerUrl: resolvedRouterUrl,
+      quickApps: resolvedQuickApps,
     }
   } catch {
     return {
@@ -151,10 +177,44 @@ function getApiBase(settings: DashboardSettings): string {
     }
   }
   const cleaned = settings.routerUrl.replace(/\/+$/, '')
-  if (cleaned === 'http://192.168.1.1:8088' || cleaned === '') {
+  const envUrl = getEnvRouterUrl()
+  if (cleaned === '' || cleaned === DEFAULT_SETTINGS.routerUrl || (envUrl && cleaned === envUrl)) {
     return '/cgi-bin/dashboard-api'
   }
   return `${cleaned}/cgi-bin/dashboard-api`
+}
+
+const OUTDATED_BACKEND_ERROR =
+  'Router API (/www/cgi-bin/dashboard-api) is outdated and does not support this action yet. Deploy the updated openwrt/www/cgi-bin/dashboard-api to your router.'
+
+function isOutdatedActionFallback(res: Response, data: Record<string, unknown>): boolean {
+  return res.ok && !('ok' in data) && 'source' in data
+}
+
+async function safeReadJson(
+  res: Response
+): Promise<{ data: Record<string, unknown>; parseError?: string }> {
+  const raw = await res.text()
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return {
+      data: {},
+      parseError: `Empty response from router CGI (HTTP ${res.status}). Ensure /www/cgi-bin/dashboard-api has execute permission (chmod +x) and no Lua runtime errors.`,
+    }
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    if (parsed && typeof parsed === 'object') {
+      return { data: parsed as Record<string, unknown> }
+    }
+    return { data: {}, parseError: `Unexpected non-object JSON response (HTTP ${res.status})` }
+  } catch {
+    const snippet = trimmed.slice(0, 140)
+    return {
+      data: {},
+      parseError: `Non-JSON response from router (HTTP ${res.status}): ${snippet}`,
+    }
+  }
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000): Promise<Response> {
@@ -583,11 +643,20 @@ export async function bindStaticDhcpLease(
       },
       6000
     )
-    const data = (await res.json()) as { ok?: boolean; updated?: boolean; error?: string }
-    if (res.ok && data.ok) {
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
+    }
+    if (res.ok && data.ok === true) {
       return { ok: true, updated: Boolean(data.updated) }
     }
-    return { ok: false, error: data.error || `Failed to bind static lease (HTTP ${res.status})` }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
+    return {
+      ok: false,
+      error: (typeof data.error === 'string' && data.error) || `Failed to bind static lease (HTTP ${res.status})`,
+    }
   } catch (err) {
     return {
       ok: false,
@@ -611,11 +680,20 @@ export async function unbindStaticDhcpLease(
       },
       6000
     )
-    const data = (await res.json()) as { ok?: boolean; error?: string }
-    if (res.ok && data.ok) {
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
+    }
+    if (res.ok && data.ok === true) {
       return { ok: true }
     }
-    return { ok: false, error: data.error || `Failed to remove static lease (HTTP ${res.status})` }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
+    return {
+      ok: false,
+      error: (typeof data.error === 'string' && data.error) || `Failed to remove static lease (HTTP ${res.status})`,
+    }
   } catch (err) {
     return {
       ok: false,
@@ -639,22 +717,25 @@ export async function setDhcpAclMode(
       },
       7000
     )
-    const data = (await res.json()) as {
-      ok?: boolean
-      mode?: DhcpAclMode
-      autoWhitelistedAdmin?: boolean
-      error?: string
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
     }
-    if (res.ok && data.ok) {
+    if (res.ok && data.ok === true) {
       return {
         ok: true,
-        mode: data.mode,
+        mode: data.mode as DhcpAclMode | undefined,
         autoWhitelistedAdmin: Boolean(data.autoWhitelistedAdmin),
       }
     }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
     return {
       ok: false,
-      error: data.error || `Failed to update DHCP access control mode (HTTP ${res.status})`,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to update DHCP access control mode (HTTP ${res.status})`,
     }
   } catch (err) {
     return {
@@ -679,22 +760,25 @@ export async function addDhcpBlacklist(
       },
       6000
     )
-    const data = (await res.json()) as {
-      ok?: boolean
-      mode?: DhcpAclMode
-      replacedStaticLease?: boolean
-      error?: string
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
     }
-    if (res.ok && data.ok) {
+    if (res.ok && data.ok === true) {
       return {
         ok: true,
-        mode: data.mode,
+        mode: data.mode as DhcpAclMode | undefined,
         replacedStaticLease: Boolean(data.replacedStaticLease),
       }
     }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
     return {
       ok: false,
-      error: data.error || `Failed to blacklist MAC address (HTTP ${res.status})`,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to blacklist MAC address (HTTP ${res.status})`,
     }
   } catch (err) {
     return {
@@ -719,13 +803,21 @@ export async function removeDhcpBlacklist(
       },
       6000
     )
-    const data = (await res.json()) as { ok?: boolean; error?: string }
-    if (res.ok && data.ok) {
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
+    }
+    if (res.ok && data.ok === true) {
       return { ok: true }
+    }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
     }
     return {
       ok: false,
-      error: data.error || `Failed to remove MAC from blacklist (HTTP ${res.status})`,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to remove MAC from blacklist (HTTP ${res.status})`,
     }
   } catch (err) {
     return {
@@ -750,22 +842,25 @@ export async function whitelistAllDhcpClients(
       },
       8000
     )
-    const data = (await res.json()) as {
-      ok?: boolean
-      added?: number
-      skipped?: number
-      error?: string
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
     }
-    if (res.ok && data.ok) {
+    if (res.ok && data.ok === true) {
       return {
         ok: true,
         added: Number(data.added || 0),
         skipped: Number(data.skipped || 0),
       }
     }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
     return {
       ok: false,
-      error: data.error || `Failed to whitelist clients (HTTP ${res.status})`,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to whitelist clients (HTTP ${res.status})`,
     }
   } catch (err) {
     return {
@@ -798,11 +893,98 @@ export async function saveClientDeviceMeta(
       },
       4000
     )
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
-    if (!res.ok || data.ok === false) {
-      return { ok: false, error: data.error || `HTTP ${res.status}` }
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
     }
-    return { ok: true }
+    if (res.ok && data.ok === true) {
+      return { ok: true }
+    }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to save device metadata (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Router unreachable' }
+  }
+}
+
+export async function setSwitchPortState(
+  settings: DashboardSettings,
+  payload: { portId: number; enabled: boolean }
+): Promise<{ ok: boolean; enabled?: boolean; method?: string; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_switch_port_state`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      7000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
+    }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        enabled: Boolean(data.enabled),
+        method: typeof data.method === 'string' ? data.method : undefined,
+      }
+    }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to update switch port state (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Router unreachable' }
+  }
+}
+
+export async function setNetworkInterfaceState(
+  settings: DashboardSettings,
+  payload: { id: string; enabled: boolean }
+): Promise<{ ok: boolean; enabled?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_interface_state`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      7000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) {
+      return { ok: false, error: parseError }
+    }
+    if (res.ok && data.ok === true) {
+      return { ok: true, enabled: Boolean(data.enabled) }
+    }
+    if (isOutdatedActionFallback(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to update interface state (HTTP ${res.status})`,
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Router unreachable' }
   }

@@ -104,8 +104,11 @@ export interface NetworkInterface {
   txMbps: number
   rxTotalGb: number
   txTotalGb: number
+  rxPackets?: number
+  txPackets?: number
   uptimeSeconds: number
   mac?: string
+  bridgeMembers?: string[]
 }
 
 export interface SwitchPortInfo {
@@ -113,6 +116,7 @@ export interface SwitchPortInfo {
   label: string
   role: 'WAN' | 'LAN' | string
   connected: boolean
+  enabled?: boolean
   speedMbps: number
   duplex?: 'full' | 'half'
 }
