@@ -1,6 +1,7 @@
 import type {
   AlertConfig,
   ArmMiniServer,
+  ClientBlockMode,
   DashboardSettings,
   DashboardSnapshot,
   IpCamera,
@@ -545,6 +546,58 @@ export async function trustAllClientDevices(
     return { ok: true, count: data.count }
   } catch {
     return { ok: false }
+  }
+}
+
+export async function setClientBandwidthLimit(
+  settings: DashboardSettings,
+  payload: { mac: string; hostname?: string; limitDownKbps: number; limitUpKbps: number }
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_client_limit`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      7000
+    )
+    const data = (await res.json()) as { ok?: boolean; error?: string }
+    if (res.ok && data.ok) return { ok: true }
+    return { ok: false, error: data.error || `Failed to update bandwidth limit (HTTP ${res.status})` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function setClientBlockPolicy(
+  settings: DashboardSettings,
+  payload: {
+    mac: string
+    hostname?: string
+    ip?: string
+    blocked: boolean
+    blockMode?: ClientBlockMode
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_client_block`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      7000
+    )
+    const data = (await res.json()) as { ok?: boolean; error?: string }
+    if (res.ok && data.ok) return { ok: true }
+    return { ok: false, error: data.error || `Failed to update block policy (HTTP ${res.status})` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
   }
 }
 

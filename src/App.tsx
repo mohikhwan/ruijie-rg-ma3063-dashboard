@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   ArmMiniServer,
+  ClientBlockMode,
   DashboardSettings,
   DashboardSnapshot,
   DhcpClient,
@@ -27,6 +28,8 @@ import {
   reconnectRouterWan,
   releaseRouterRam,
   saveSettings,
+  setClientBandwidthLimit,
+  setClientBlockPolicy,
   trustAllClientDevices,
   trustClientDevice,
   untrustClientDevice,
@@ -462,6 +465,54 @@ export const App: React.FC = () => {
     }
   }
 
+  const handleSetClientLimit = async (payload: {
+    client: DhcpClient
+    limitDownKbps: number
+    limitUpKbps: number
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setClientBandwidthLimit(settingsRef.current, {
+      mac: payload.client.mac,
+      hostname: payload.client.hostname,
+      limitDownKbps: payload.limitDownKbps,
+      limitUpKbps: payload.limitUpKbps,
+    })
+    if (res.ok) {
+      const cleared = payload.limitDownKbps === 0 && payload.limitUpKbps === 0
+      showToast(
+        cleared
+          ? `Removed bandwidth limit for ${payload.client.hostname}.`
+          : `Updated bandwidth limit for ${payload.client.hostname}.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to update bandwidth limit.' }
+  }
+
+  const handleSetClientBlock = async (payload: {
+    client: DhcpClient
+    blocked: boolean
+    blockMode?: ClientBlockMode
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setClientBlockPolicy(settingsRef.current, {
+      mac: payload.client.mac,
+      hostname: payload.client.hostname,
+      ip: payload.client.ip,
+      blocked: payload.blocked,
+      blockMode: payload.blockMode,
+    })
+    if (res.ok) {
+      showToast(
+        payload.blocked
+          ? `Blocked ${payload.client.hostname} (${payload.blockMode === 'full' ? 'Full Network' : 'Internet WAN'}).`
+          : `Unblocked ${payload.client.hostname}.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to update client block status.' }
+  }
+
   const onlineServerCount = snapshot.servers.filter((s) => s.status !== 'offline').length
   const onlineCameraCount = snapshot.cameras.filter((c) => c.status === 'online').length
 
@@ -638,6 +689,8 @@ export const App: React.FC = () => {
                 onTrustDevice={handleTrustDevice}
                 onUntrustDevice={handleUntrustDevice}
                 onTrustAllDevices={handleTrustAllDevices}
+                onSetClientLimit={handleSetClientLimit}
+                onSetClientBlock={handleSetClientBlock}
               />
             )}
 

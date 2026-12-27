@@ -117,6 +117,16 @@ export interface SwitchPortInfo {
   duplex?: 'full' | 'half'
 }
 
+export type ClientBlockMode = 'wan' | 'full'
+
+export interface ClientControlStatus {
+  shaperEngine: 'tc-htb' | 'iptables-hashlimit' | 'none' | string
+  wanDevice?: string
+  blockedCount: number
+  limitedCount: number
+  appliedAt?: string
+}
+
 export interface DhcpClient {
   hostname: string
   ip: string
@@ -125,6 +135,11 @@ export interface DhcpClient {
   leaseExpires: string
   active: boolean
   trusted?: boolean
+  blocked?: boolean
+  blockMode?: ClientBlockMode
+  limitDownKbps?: number
+  limitUpKbps?: number
+  isCurrentAdmin?: boolean
   connectionType?: 'wifi' | 'lan'
   band?: string
   ssid?: string
@@ -252,6 +267,7 @@ export interface DashboardSnapshot {
   interfaces: NetworkInterface[]
   switchPorts?: SwitchPortInfo[]
   clients: DhcpClient[]
+  clientControlStatus?: ClientControlStatus | null
   processes: ProcessItem[]
   logs: SystemLogEntry[]
   conntrack: {

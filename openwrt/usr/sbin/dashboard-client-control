@@ -1,0 +1,445 @@
+#!/usr/bin/lua
+-- Ruijie RG-MA3063 Per-Client Bandwidth Limiting & Access Control Enforcer (OpenWrt 15.05.1 / Lua 5.1)
+-- Applies /etc/dashboard/client-policies.json via isolated iptables chains + tc HTB (with iptables hashlimit fallback).
+
+local cjson = require("cjson")
+local ok_ubus, ubus = pcall(require, "ubus")
+
+local POLICIES_FILE = "/etc/dashboard/client-policies.json"
+local STATUS_FILE = "/tmp/dashboard-client-control-status.json"
+local CHAIN_BLK_FWD = "DASH_CLIENT_BLK_FWD"
+local CHAIN_BLK_IN = "DASH_CLIENT_BLK_IN"
+local CHAIN_LIM_FWD = "DASH_CLIENT_LIM_FWD"
+local CHAIN_MANGLE = "DASH_CLIENT_MARK"
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+local function write_file(path, content)
+	local f = io.open(path, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return true
+end
+
+local function read_json(path)
+	local raw = read_file(path)
+	if not raw or raw == "" then return nil end
+	local ok, val = pcall(cjson.decode, raw)
+	return ok and val or nil
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd, "r")
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return trim(out)
+end
+
+local function cmd_ok(cmd)
+	local rc = os.execute(cmd .. " >/dev/null 2>&1")
+	return (rc == 0 or rc == true)
+end
+
+local function shell_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function normalize_mac(raw)
+	if type(raw) ~= "string" then return nil end
+	local clean = string.upper((raw:gsub("[:%-]", "")))
+	if not clean:match("^[0-9A-F]+$") or #clean ~= 12 then return nil end
+	return string.format(
+		"%s:%s:%s:%s:%s:%s",
+		clean:sub(1, 2), clean:sub(3, 4), clean:sub(5, 6),
+		clean:sub(7, 8), clean:sub(9, 10), clean:sub(11, 12)
+	)
+end
+
+local function is_valid_ipv4(ip)
+	if type(ip) ~= "string" then return false end
+	local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return false end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	return a <= 255 and b <= 255 and c <= 255 and d <= 255
+end
+
+local function detect_wan_l3_device()
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			local wan = conn:call("network.interface.wan", "status", {})
+			conn:close()
+			if type(wan) == "table" then
+				local dev = wan.l3_device or wan.device
+				if type(dev) == "string" and dev:match("^[%w_%-%.]+$") then
+					return dev
+				end
+			end
+		end
+	end
+	local route = run_cmd("ip route show default 2>/dev/null | head -n 1")
+	local dev = route:match("dev%s+([%w_%-%.]+)")
+	return dev or "pppoe-wan"
+end
+
+local function build_mac_to_ips()
+	local map = {}
+	local function add(mac_raw, ip)
+		local mac = normalize_mac(mac_raw)
+		if not mac or not is_valid_ipv4(ip) then return end
+		map[mac] = map[mac] or {}
+		for _, existing in ipairs(map[mac]) do
+			if existing == ip then return end
+		end
+		map[mac][#map[mac] + 1] = ip
+	end
+
+	-- 1. DHCP leases
+	local leases = read_file("/tmp/dhcp.leases") or ""
+	for line in leases:gmatch("[^\n]+") do
+		local _, mac, ip = line:match("^(%d+)%s+(%S+)%s+(%S+)")
+		if mac and ip then add(mac, ip) end
+	end
+
+	-- 2. Ruijie /etc/.laninfos.json
+	local laninfos = read_json("/etc/.laninfos.json")
+	if type(laninfos) == "table" then
+		for _, item in ipairs(laninfos) do
+			if type(item) == "table" and item.mac and item.ip then
+				add(item.mac, tostring(item.ip))
+			end
+		end
+	end
+
+	-- 3. ARP table
+	local arp = read_file("/proc/net/arp") or ""
+	for line in arp:gmatch("[^\n]+") do
+		local ip, _, _, mac = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if ip and mac and mac ~= "00:00:00:00:00:00" then
+			add(mac, ip)
+		end
+	end
+
+	-- 4. Static UCI DHCP hosts
+	local uci_raw = run_cmd("uci -q show dhcp 2>/dev/null")
+	local hosts = {}
+	for line in uci_raw:gmatch("[^\r\n]+") do
+		local sec = line:match("^dhcp%.([^%.=]+)=host$")
+		if sec then
+			hosts[sec] = hosts[sec] or {}
+		else
+			local s, field, val = line:match("^dhcp%.([^%.=]+)%.([%w_]+)=(.*)$")
+			if s and hosts[s] and (field == "mac" or field == "ip") then
+				val = trim(val):gsub("^'", ""):gsub("'$", "")
+				hosts[s][field] = val
+			end
+		end
+	end
+	for _, h in pairs(hosts) do
+		if h.mac and h.ip then add(h.mac, h.ip) end
+	end
+
+	return map
+end
+
+local function flush_iptables_chains()
+	-- Remove existing jump hooks cleanly before flushing custom chains
+	while cmd_ok("iptables -D FORWARD -j " .. CHAIN_BLK_FWD) do end
+	while cmd_ok("iptables -D INPUT -j " .. CHAIN_BLK_IN) do end
+	while cmd_ok("iptables -D FORWARD -j " .. CHAIN_LIM_FWD) do end
+	while cmd_ok("iptables -t mangle -D PREROUTING -j " .. CHAIN_MANGLE) do end
+
+	os.execute("iptables -F " .. CHAIN_BLK_FWD .. " >/dev/null 2>&1; iptables -X " .. CHAIN_BLK_FWD .. " >/dev/null 2>&1")
+	os.execute("iptables -F " .. CHAIN_BLK_IN .. " >/dev/null 2>&1; iptables -X " .. CHAIN_BLK_IN .. " >/dev/null 2>&1")
+	os.execute("iptables -F " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1; iptables -X " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1")
+	os.execute("iptables -t mangle -F " .. CHAIN_MANGLE .. " >/dev/null 2>&1; iptables -t mangle -X " .. CHAIN_MANGLE .. " >/dev/null 2>&1")
+end
+
+local function flush_tc_qdiscs(wan_dev)
+	os.execute("tc qdisc del dev br-lan root >/dev/null 2>&1")
+	if wan_dev and wan_dev ~= "" and wan_dev ~= "br-lan" then
+		os.execute("tc qdisc del dev " .. shell_quote(wan_dev) .. " root >/dev/null 2>&1")
+	end
+end
+
+local function kick_wifi_client(mac)
+	local lower_mac = string.lower(mac)
+	-- Try ubus hostapd del_client on all active hostapd.* interfaces
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			local objs = conn:objects() or {}
+			for _, obj in ipairs(objs) do
+				if tostring(obj):match("^hostapd%.") then
+					pcall(function()
+						conn:call(obj, "del_client", { addr = lower_mac, reason = 5, deauth = true, ban_time = 60000 })
+					end)
+				end
+			end
+			conn:close()
+		end
+	end
+	-- Fallback for Qualcomm Atheros / Ruijie stock athX drivers (iwpriv kickmac)
+	local ath_list = run_cmd("ls -1 /sys/class/net 2>/dev/null | grep -E '^ath[0-9]+'")
+	for ifname in ath_list:gmatch("[^\r\n]+") do
+		if ifname:match("^ath%d+$") then
+			os.execute("iwpriv " .. ifname .. " kickmac " .. shell_quote(lower_mac) .. " >/dev/null 2>&1")
+		end
+	end
+end
+
+local function drop_conntrack_for_ips(ips)
+	if not ips or #ips == 0 then return end
+	local has_ct = cmd_ok("which conntrack")
+	if not has_ct then return end
+	for _, ip in ipairs(ips) do
+		if is_valid_ipv4(ip) then
+			os.execute("conntrack -D -s " .. ip .. " >/dev/null 2>&1")
+			os.execute("conntrack -D -d " .. ip .. " >/dev/null 2>&1")
+		end
+	end
+end
+
+local function setup_tc_htb(limited_list, wan_dev)
+	if #limited_list == 0 then return "none" end
+	if not cmd_ok("which tc") then return "unavailable" end
+
+	-- Verify HTB qdisc works on br-lan
+	local ok_lan = cmd_ok("tc qdisc add dev br-lan root handle 1: htb default 10")
+	if not ok_lan then
+		return "unavailable"
+	end
+	os.execute("tc class add dev br-lan parent 1: classid 1:1 htb rate 1000mbit ceil 1000mbit >/dev/null 2>&1")
+	os.execute("tc class add dev br-lan parent 1:1 classid 1:10 htb rate 1000mbit ceil 1000mbit >/dev/null 2>&1")
+
+	local ok_wan = false
+	if wan_dev and wan_dev ~= "" and wan_dev ~= "br-lan" then
+		ok_wan = cmd_ok("tc qdisc add dev " .. shell_quote(wan_dev) .. " root handle 2: htb default 10")
+		if ok_wan then
+			os.execute("tc class add dev " .. shell_quote(wan_dev) .. " parent 2: classid 2:1 htb rate 1000mbit ceil 1000mbit >/dev/null 2>&1")
+			os.execute("tc class add dev " .. shell_quote(wan_dev) .. " parent 2:1 classid 2:10 htb rate 1000mbit ceil 1000mbit >/dev/null 2>&1")
+		end
+	end
+
+	-- Create mangle chain for MAC-based upload marking before NAT
+	if ok_wan then
+		os.execute("iptables -t mangle -N " .. CHAIN_MANGLE .. " >/dev/null 2>&1")
+		os.execute("iptables -t mangle -I PREROUTING 1 -j " .. CHAIN_MANGLE .. " >/dev/null 2>&1")
+	end
+
+	for idx, entry in ipairs(limited_list) do
+		local class_id = 100 + idx
+		local down_kbps = tonumber(entry.limitDownKbps) or 0
+		local up_kbps = tonumber(entry.limitUpKbps) or 0
+
+		-- Download shaping (egress on br-lan towards client IP)
+		if down_kbps > 0 and #entry.ips > 0 then
+			local burst = math.max(16, math.floor(down_kbps / 8))
+			os.execute(string.format(
+				"tc class add dev br-lan parent 1:1 classid 1:%d htb rate %dkbit ceil %dkbit burst %dk >/dev/null 2>&1",
+				class_id, down_kbps, down_kbps, burst
+			))
+			os.execute(string.format("tc qdisc add dev br-lan parent 1:%d sfq perturb 10 >/dev/null 2>&1", class_id))
+			for _, ip in ipairs(entry.ips) do
+				os.execute(string.format(
+					"tc filter add dev br-lan protocol ip parent 1:0 prio 1 u32 match ip dst %s/32 flowid 1:%d >/dev/null 2>&1",
+					ip, class_id
+				))
+			end
+		end
+
+		-- Upload shaping (mark by MAC in mangle PREROUTING -> shape egress on WAN)
+		if ok_wan and up_kbps > 0 then
+			local mark = 200 + idx
+			local burst = math.max(16, math.floor(up_kbps / 8))
+			os.execute(string.format(
+				"iptables -t mangle -A %s -m mac --mac-source %s -j MARK --set-mark %d >/dev/null 2>&1",
+				CHAIN_MANGLE, entry.mac, mark
+			))
+			os.execute(string.format(
+				"tc class add dev %s parent 2:1 classid 2:%d htb rate %dkbit ceil %dkbit burst %dk >/dev/null 2>&1",
+				shell_quote(wan_dev), class_id, up_kbps, up_kbps, burst
+			))
+			os.execute(string.format("tc qdisc add dev %s parent 2:%d sfq perturb 10 >/dev/null 2>&1", shell_quote(wan_dev), class_id))
+			os.execute(string.format(
+				"tc filter add dev %s protocol ip parent 2:0 prio 1 handle %d fw flowid 2:%d >/dev/null 2>&1",
+				shell_quote(wan_dev), mark, class_id
+			))
+		end
+	end
+
+	return "tc-htb"
+end
+
+local function setup_iptables_hashlimit(limited_list)
+	if #limited_list == 0 then return "none" end
+	os.execute("iptables -N " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1")
+	local applied = false
+
+	for idx, entry in ipairs(limited_list) do
+		local down_kbps = tonumber(entry.limitDownKbps) or 0
+		local up_kbps = tonumber(entry.limitUpKbps) or 0
+		-- Approximate packets/sec (~1200B avg payload => 10 Kbps ~ 1 pps) or bytes/sec when supported
+		if up_kbps > 0 then
+			local kb_sec = math.max(8, math.floor(up_kbps / 8))
+			local burst = math.max(16, kb_sec)
+			local ok = cmd_ok(string.format(
+				"iptables -A %s -m mac --mac-source %s -m hashlimit --hashlimit-name dash_up_%d --hashlimit-above %dkb/s --hashlimit-burst %dkb --hashlimit-mode srcip -j DROP",
+				CHAIN_LIM_FWD, entry.mac, idx, kb_sec, burst
+			))
+			if ok then applied = true end
+		end
+		if down_kbps > 0 then
+			local kb_sec = math.max(8, math.floor(down_kbps / 8))
+			local burst = math.max(16, kb_sec)
+			for _, ip in ipairs(entry.ips) do
+				local ok = cmd_ok(string.format(
+					"iptables -A %s -d %s -m hashlimit --hashlimit-name dash_dn_%d --hashlimit-above %dkb/s --hashlimit-burst %dkb --hashlimit-mode dstip -j DROP",
+					CHAIN_LIM_FWD, ip, idx, kb_sec, burst
+				))
+				if ok then applied = true end
+			end
+		end
+	end
+
+	if applied then
+		os.execute("iptables -I FORWARD 1 -j " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1")
+		return "iptables-hashlimit"
+	end
+	os.execute("iptables -F " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1; iptables -X " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1")
+	return "none"
+end
+
+local function apply_policies()
+	local wan_dev = detect_wan_l3_device()
+	flush_iptables_chains()
+	flush_tc_qdiscs(wan_dev)
+
+	local policies = read_json(POLICIES_FILE)
+	if type(policies) ~= "table" then policies = {} end
+	local mac_ips = build_mac_to_ips()
+
+	local blocked_list = {}
+	local limited_list = {}
+
+	for raw_mac, p in pairs(policies) do
+		if type(p) == "table" then
+			local mac = normalize_mac(p.mac or raw_mac)
+			if mac then
+				local ips = mac_ips[mac] or {}
+				if p.blocked == true then
+					blocked_list[#blocked_list + 1] = {
+						mac = mac,
+						blockMode = (p.blockMode == "full") and "full" or "wan",
+						ips = ips,
+					}
+				end
+				local dn = tonumber(p.limitDownKbps) or 0
+				local up = tonumber(p.limitUpKbps) or 0
+				if (dn > 0 or up > 0) and p.blocked ~= true then
+					limited_list[#limited_list + 1] = {
+						mac = mac,
+						limitDownKbps = math.floor(dn),
+						limitUpKbps = math.floor(up),
+						ips = ips,
+					}
+				end
+			end
+		end
+	end
+
+	-- 1. Apply client access restriction rules (Block WAN or Full Network)
+	if #blocked_list > 0 then
+		os.execute("iptables -N " .. CHAIN_BLK_FWD .. " >/dev/null 2>&1")
+		os.execute("iptables -N " .. CHAIN_BLK_IN .. " >/dev/null 2>&1")
+		local has_in_rules = false
+
+		for _, b in ipairs(blocked_list) do
+			os.execute(string.format(
+				"iptables -A %s -m mac --mac-source %s -j REJECT --reject-with icmp-admin-prohibited >/dev/null 2>&1",
+				CHAIN_BLK_FWD, b.mac
+			))
+			for _, ip in ipairs(b.ips) do
+				os.execute(string.format(
+					"iptables -A %s -d %s -j DROP >/dev/null 2>&1",
+					CHAIN_BLK_FWD, ip
+				))
+			end
+			if b.blockMode == "full" then
+				has_in_rules = true
+				os.execute(string.format(
+					"iptables -A %s -m mac --mac-source %s -j DROP >/dev/null 2>&1",
+					CHAIN_BLK_IN, b.mac
+				))
+				kick_wifi_client(b.mac)
+			end
+			drop_conntrack_for_ips(b.ips)
+		end
+
+		os.execute("iptables -I FORWARD 1 -j " .. CHAIN_BLK_FWD .. " >/dev/null 2>&1")
+		if has_in_rules then
+			os.execute("iptables -I INPUT 1 -j " .. CHAIN_BLK_IN .. " >/dev/null 2>&1")
+		else
+			os.execute("iptables -X " .. CHAIN_BLK_IN .. " >/dev/null 2>&1")
+		end
+	end
+
+	-- 2. Apply per-client bandwidth limits (tc HTB primary, iptables hashlimit fallback)
+	local engine = "none"
+	if #limited_list > 0 then
+		engine = setup_tc_htb(limited_list, wan_dev)
+		if engine == "unavailable" then
+			flush_tc_qdiscs(wan_dev)
+			engine = setup_iptables_hashlimit(limited_list)
+		end
+	end
+
+	local status = {
+		shaperEngine = engine,
+		wanDevice = wan_dev,
+		blockedCount = #blocked_list,
+		limitedCount = #limited_list,
+		appliedAt = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+	}
+	write_file(STATUS_FILE, cjson.encode(status))
+	os.execute("logger -t dashboard-client-control " .. shell_quote(
+		string.format("Applied policies: %d blocked, %d rate-limited (engine=%s, wan=%s)", #blocked_list, #limited_list, engine, wan_dev)
+	) .. " 2>/dev/null")
+	return status
+end
+
+local cmd = arg[1] or "apply"
+if cmd == "apply" then
+	local st = apply_policies()
+	print(cjson.encode(st))
+elseif cmd == "flush" then
+	local wan_dev = detect_wan_l3_device()
+	flush_iptables_chains()
+	flush_tc_qdiscs(wan_dev)
+	os.remove(STATUS_FILE)
+	print('{"ok":true,"flushed":true}')
+elseif cmd == "status" then
+	local st = read_json(STATUS_FILE) or {
+		shaperEngine = "none",
+		blockedCount = 0,
+		limitedCount = 0,
+		appliedAt = "",
+	}
+	print(cjson.encode(st))
+else
+	io.stderr:write("Usage: dashboard-client-control {apply|flush|status}\n")
+	os.exit(1)
+end

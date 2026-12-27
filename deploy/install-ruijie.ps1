@@ -43,6 +43,9 @@ try {
     & scp @ScpOpts "openwrt\agent\armlogin-agent.py" "openwrt\agent\armlogin-agent-openwrt.uc" "openwrt\agent\install-agent.sh" "${Target}:/www/dashboard/agent/"
     & scp @ScpOpts "openwrt\www\cgi-bin\dashboard-api" "${Target}:/www/cgi-bin/dashboard-api"
     & scp @ScpOpts "openwrt\usr\sbin\dashboard-alert-monitor" "${Target}:/usr/sbin/dashboard-alert-monitor"
+    & scp @ScpOpts "openwrt\usr\sbin\dashboard-client-control" "${Target}:/usr/sbin/dashboard-client-control"
+    & scp @ScpOpts "openwrt\etc\init.d\dashboard-client-control" "${Target}:/etc/init.d/dashboard-client-control"
+    & scp @ScpOpts "openwrt\etc\firewall.dashboard-clients" "${Target}:/etc/firewall.dashboard-clients"
     & scp @ScpOpts "openwrt\usr\lib\lua\luci\controller\admin\dashboard.lua" "${Target}:/usr/lib/lua/luci/controller/admin/dashboard.lua"
     & scp @ScpOpts "openwrt\usr\lib\lua\luci\view\dashboard\overview.htm" "${Target}:/usr/lib/lua/luci/view/dashboard/overview.htm"
 
@@ -53,8 +56,15 @@ try {
 
     Write-Host "4/4 Setting permissions & reloading LuCI + uhttpd..." -ForegroundColor Cyan
     $remoteCmd = @'
-chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
-chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
+chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /etc/init.d/dashboard-client-control /etc/firewall.dashboard-clients /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
+chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /etc/init.d/dashboard-client-control /etc/firewall.dashboard-clients /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard
+/etc/init.d/dashboard-client-control enable >/dev/null 2>&1 || true
+if ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
+  uci set firewall.dashboard_clients=include
+  uci set firewall.dashboard_clients.path="/etc/firewall.dashboard-clients"
+  uci set firewall.dashboard_clients.reload="1"
+  uci commit firewall >/dev/null 2>&1 || true
+fi
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
 /etc/init.d/uhttpd restart
 sync
