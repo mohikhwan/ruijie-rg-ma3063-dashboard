@@ -449,7 +449,12 @@ export const App: React.FC = () => {
       saveSettings(nextSettings)
     }
     await pollNow(true)
-    showToast('Backup restored to router & dashboard.')
+    const count = res.restored?.length ?? 0
+    showToast(
+      count > 0
+        ? `Backup restored (${count} router config sections + dashboard settings).`
+        : 'Backup restored to router & dashboard.'
+    )
   }
 
   const handleTrustDevice = async (client: DhcpClient) => {

@@ -1961,6 +1961,8 @@ if action == "export_backup" then
 	local known_devices = read_json(CFG.KNOWN_DEVICES_FILE)
 	local device_meta = read_json(CFG.DEVICE_META_FILE)
 	local client_policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	local port_states = read_json(CFG.PORT_STATE_FILE)
+	local speedtest_history = read_json(CFG.SPEEDTEST_HISTORY_FILE)
 	local static_leases, _, ignored_hosts = read_dhcp_hosts()
 	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
 	send_json({
@@ -1974,6 +1976,8 @@ if action == "export_backup" then
 		knownDevices = known_devices,
 		deviceMeta = device_meta,
 		clientPolicies = client_policies,
+		portStates = port_states,
+		speedtestHistory = speedtest_history,
 		staticLeases = static_leases,
 		dhcpAcl = {
 			mode = dhcp_acl.mode,
@@ -2004,6 +2008,19 @@ if action == "import_backup" then
 	end
 	if type(parsed.alerts) == "table" then
 		write_file(CFG.ALERTS_FILE, cjson.encode(parsed.alerts))
+		local cron_raw = read_file(CFG.CRONTAB_FILE) or ""
+		local kept_cron = {}
+		for line in cron_raw:gmatch("[^\n]+") do
+			if not line:find("dashboard%-alert%-monitor") then
+				kept_cron[#kept_cron + 1] = line
+			end
+		end
+		if parsed.alerts.enabled then
+			kept_cron[#kept_cron + 1] = "*/5 * * * * " .. CFG.ALERT_MONITOR_BIN
+		end
+		os.execute("mkdir -p /etc/crontabs")
+		write_file(CFG.CRONTAB_FILE, (#kept_cron > 0 and (table.concat(kept_cron, "\n") .. "\n") or ""))
+		os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
 		restored[#restored + 1] = "alerts"
 	end
 	if type(parsed.knownDevices) == "table" then
@@ -2016,14 +2033,27 @@ if action == "import_backup" then
 	end
 	if type(parsed.clientPolicies) == "table" then
 		write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(parsed.clientPolicies))
-		os.execute(CFG.CLIENT_CONTROL_BIN .. " apply </dev/null >/dev/null 2>&1")
+		if read_file(CFG.CLIENT_CONTROL_BIN) then
+			os.execute("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null >/dev/null 2>&1")
+		end
 		restored[#restored + 1] = "clientPolicies"
+	end
+	if type(parsed.portStates) == "table" then
+		write_file(CFG.PORT_STATE_FILE, cjson.encode(parsed.portStates))
+		restored[#restored + 1] = "portStates"
+	end
+	if type(parsed.speedtestHistory) == "table" then
+		write_file(CFG.SPEEDTEST_HISTORY_FILE, fix_empty_arrays(cjson.encode(parsed.speedtestHistory)))
+		restored[#restored + 1] = "speedtestHistory"
 	end
 	if type(parsed.schedules) == "table" then
 		local valid_sched = SCHED.validate(parsed.schedules)
 		if valid_sched then
 			write_file(CFG.SCHEDULES_FILE, fix_empty_arrays(cjson.encode(valid_sched)))
 			SCHED.sync_cron(valid_sched)
+			if read_file(CFG.SCHEDULE_RUNNER_BIN) then
+				os.execute("(lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " reconcile </dev/null >/dev/null 2>&1) &")
+			end
 			restored[#restored + 1] = "schedules"
 		end
 	end

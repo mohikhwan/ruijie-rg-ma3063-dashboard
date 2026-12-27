@@ -487,21 +487,31 @@ export async function exportDashboardBackup(
 export async function importDashboardBackup(
   settings: DashboardSettings,
   backup: Record<string, unknown>
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; restored?: string[]; error?: string }> {
   const base = getApiBase(settings)
   try {
     const res = await fetchWithTimeout(
       `${base}?action=import_backup`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(backup),
       },
-      6000
+      10000
     )
-    if (res.ok) return { ok: true }
-    const data = (await res.json()) as { error?: string }
-    return { ok: false, error: data.error || `HTTP ${res.status}` }
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        restored: Array.isArray(data.restored) ? (data.restored as string[]) : undefined,
+      }
+    }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error: (typeof data.error === 'string' && data.error) || `HTTP ${res.status}`,
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Import failed' }
   }

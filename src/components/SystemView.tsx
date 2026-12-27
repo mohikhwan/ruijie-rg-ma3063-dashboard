@@ -183,173 +183,99 @@ export const SystemView: React.FC<SystemViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Router Quick Controls & Backup/Restore Row */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {(onReconnectWan || onRebootRouter) && (
-          <section className="glass-panel flex flex-col justify-between gap-3 rounded-3xl p-4 sm:flex-row sm:items-center sm:px-5 sm:py-4">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Router Quick Controls
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Safe maintenance actions on {snapshot.system.model} ({snapshot.system.routerIp})
-              </p>
-            </div>
+      {/* Router Quick Controls (Full Width at Top) */}
+      {(onReconnectWan || onRebootRouter) && (
+        <section className="glass-panel flex flex-col justify-between gap-3 rounded-3xl p-4 sm:flex-row sm:items-center sm:px-6 sm:py-4">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Router Quick Controls
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Safe maintenance actions on {snapshot.system.model} ({snapshot.system.routerIp})
+            </p>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {confirmAction === 'wan' ? (
-                <div className="flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs">
-                  <span className="font-medium text-amber-800 dark:text-amber-300">
-                    Reconnect WAN?
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={async () => {
-                      setBusyAction('wan')
-                      await onReconnectWan?.()
-                      setBusyAction(null)
-                      setConfirmAction(null)
-                    }}
-                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
-                  >
-                    {busyAction === 'wan' ? 'Running...' : 'Confirm'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmAction(null)}
-                    className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                onReconnectWan && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmAction('wan')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-amber-400/60 hover:text-amber-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Reconnect WAN
-                  </button>
-                )
-              )}
-
-              {confirmAction === 'reboot' ? (
-                <div className="flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs">
-                  <span className="font-medium text-rose-700 dark:text-rose-300">
-                    Reboot router now?
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={async () => {
-                      setBusyAction('reboot')
-                      await onRebootRouter?.()
-                      setBusyAction(null)
-                      setConfirmAction(null)
-                    }}
-                    className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
-                  >
-                    {busyAction === 'reboot' ? 'Rebooting...' : 'Confirm Reboot'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmAction(null)}
-                    className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                onRebootRouter && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmAction('reboot')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-500/15 dark:text-rose-400"
-                  >
-                    <Power className="h-3.5 w-3.5" />
-                    Reboot Router
-                  </button>
-                )
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* Backup & Restore Configuration */}
-        {(onExportBackup || onImportBackup) && (
-          <section className="glass-panel flex flex-col justify-between gap-3 rounded-3xl p-4 sm:flex-row sm:items-center sm:px-5 sm:py-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-                <Download className="h-4.5 w-4.5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Backup &amp; Restore Configuration
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Export or restore servers, cameras, notifications &amp; settings as JSON
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {onExportBackup && (
+          <div className="flex flex-wrap items-center gap-2">
+            {confirmAction === 'wan' ? (
+              <div className="flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs">
+                <span className="font-medium text-amber-800 dark:text-amber-300">
+                  Reconnect WAN?
+                </span>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={busyAction !== null}
                   onClick={async () => {
-                    setExporting(true)
-                    await onExportBackup()
-                    setExporting(false)
+                    setBusyAction('wan')
+                    await onReconnectWan?.()
+                    setBusyAction(null)
+                    setConfirmAction(null)
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950"
+                  className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  {exporting ? 'Exporting...' : 'Export JSON'}
+                  {busyAction === 'wan' ? 'Running...' : 'Confirm'}
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              onReconnectWan && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction('wan')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-amber-400/60 hover:text-amber-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reconnect WAN
+                </button>
+              )
+            )}
 
-              {onImportBackup && (
-                <>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0]
-                      if (!file) return
-                      setImporting(true)
-                      try {
-                        const text = await file.text()
-                        const parsed = JSON.parse(text) as Record<string, unknown>
-                        await onImportBackup(parsed)
-                      } catch {
-                        // Invalid JSON handled silently / via toast
-                      } finally {
-                        setImporting(false)
-                        if (fileInputRef.current) fileInputRef.current.value = ''
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={importing}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    {importing ? 'Restoring...' : 'Restore JSON'}
-                  </button>
-                </>
-              )}
-            </div>
-          </section>
-        )}
-      </div>
+            {confirmAction === 'reboot' ? (
+              <div className="flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs">
+                <span className="font-medium text-rose-700 dark:text-rose-300">
+                  Reboot router now?
+                </span>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={async () => {
+                    setBusyAction('reboot')
+                    await onRebootRouter?.()
+                    setBusyAction(null)
+                    setConfirmAction(null)
+                  }}
+                  className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                >
+                  {busyAction === 'reboot' ? 'Rebooting...' : 'Confirm Reboot'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              onRebootRouter && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction('reboot')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-500/15 dark:text-rose-400"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  Reboot Router
+                </button>
+              )
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Schedules & LED Control */}
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
@@ -692,6 +618,82 @@ export const SystemView: React.FC<SystemViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Backup & Restore Configuration (Full Width below Schedules & LED Control) */}
+      {(onExportBackup || onImportBackup) && (
+        <section className="glass-panel flex flex-col justify-between gap-3 rounded-3xl p-4 sm:flex-row sm:items-center sm:px-6 sm:py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+              <Download className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Backup &amp; Restore Configuration
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Full JSON backup of servers, cameras, alerts, schedules, DHCP bindings &amp; ACL, device aliases, bandwidth limits, port states &amp; UI settings
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onExportBackup && (
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={async () => {
+                  setExporting(true)
+                  await onExportBackup()
+                  setExporting(false)
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {exporting ? 'Exporting...' : 'Export JSON'}
+              </button>
+            )}
+
+            {onImportBackup && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0]
+                    if (!file) return
+                    setImporting(true)
+                    try {
+                      const text = await file.text()
+                      const parsed = JSON.parse(text) as Record<string, unknown>
+                      await onImportBackup(parsed)
+                      const refreshed = await fetchRouterSchedules(settings)
+                      setSchedules(refreshed.schedules)
+                      setLedOffLive(refreshed.ledOff)
+                      if (refreshed.localTime) setRouterClock(refreshed.localTime)
+                    } catch {
+                      // Invalid JSON handled silently / via toast
+                    } finally {
+                      setImporting(false)
+                      if (fileInputRef.current) fileInputRef.current.value = ''
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {importing ? 'Restoring...' : 'Restore JSON'}
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Storage Mounts */}
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
