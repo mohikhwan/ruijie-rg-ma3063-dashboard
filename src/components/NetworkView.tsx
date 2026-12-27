@@ -59,6 +59,7 @@ import {
 } from '../utils/deviceIcons'
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
+import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
 
 interface NetworkViewProps {
   snapshot: DashboardSnapshot
@@ -1648,49 +1649,105 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </div>
             )}
 
-            {/* Primary Speedtest Metric Tiles */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="glass-inset rounded-2xl p-4">
-                <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <span>Download</span>
-                  <ArrowDown className="h-3.5 w-3.5 text-sky-500" />
-                </div>
-                <div className="font-mono-tabular mt-1.5 flex items-baseline gap-1.5">
-                  <span className="text-2xl font-bold text-slate-900 dark:text-white">
-                    {displayDown > 0 ? displayDown.toFixed(2) : '—'}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400">Mbps</span>
-                </div>
+            {/* Speedometer Gauge + Animated Metric Tiles */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="lg:col-span-5">
+                <SpeedtestGauge
+                  downloadMbps={displayDown}
+                  uploadMbps={displayUp}
+                  pingMs={displayPing}
+                  phase={speedtest.phase}
+                  isRunning={isSpeedRunning}
+                  elapsedSec={speedtest.elapsedSec}
+                  protocol={speedtest.protocol || latestRun?.protocol}
+                  streams={speedtest.streams || latestRun?.streams}
+                />
               </div>
 
-              <div className="glass-inset rounded-2xl p-4">
-                <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <span>Upload</span>
-                  <ArrowUp className="h-3.5 w-3.5 text-indigo-500" />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:col-span-7 lg:grid-cols-1">
+                <div
+                  className={`glass-inset flex items-center justify-between rounded-2xl px-4 py-3.5 transition-all ${
+                    isSpeedRunning && speedtest.phase === 'download'
+                      ? 'ring-1 ring-sky-400/50'
+                      : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <ArrowDown className="h-3.5 w-3.5 text-sky-500" />
+                      <span>Download</span>
+                    </div>
+                    <div className="font-mono-tabular mt-1 flex items-baseline gap-1.5">
+                      <AnimatedNumber
+                        value={displayDown}
+                        decimals={2}
+                        className="text-2xl font-bold text-slate-900 dark:text-white"
+                      />
+                      <span className="text-xs font-medium text-slate-400">Mbps</span>
+                    </div>
+                  </div>
+                  <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 sm:flex dark:text-sky-400">
+                    <ArrowDown className="h-4 w-4" />
+                  </div>
                 </div>
-                <div className="font-mono-tabular mt-1.5 flex items-baseline gap-1.5">
-                  <span className="text-2xl font-bold text-slate-900 dark:text-white">
-                    {displayUp > 0 ? displayUp.toFixed(2) : '—'}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400">Mbps</span>
-                </div>
-              </div>
 
-              <div className="glass-inset rounded-2xl p-4">
-                <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <span>Ping / Jitter</span>
-                  <Activity className="h-3.5 w-3.5 text-emerald-500" />
+                <div
+                  className={`glass-inset flex items-center justify-between rounded-2xl px-4 py-3.5 transition-all ${
+                    isSpeedRunning && speedtest.phase === 'upload'
+                      ? 'ring-1 ring-violet-400/50'
+                      : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <ArrowUp className="h-3.5 w-3.5 text-indigo-500" />
+                      <span>Upload</span>
+                    </div>
+                    <div className="font-mono-tabular mt-1 flex items-baseline gap-1.5">
+                      <AnimatedNumber
+                        value={displayUp}
+                        decimals={2}
+                        className="text-2xl font-bold text-slate-900 dark:text-white"
+                      />
+                      <span className="text-xs font-medium text-slate-400">Mbps</span>
+                    </div>
+                  </div>
+                  <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 sm:flex dark:text-indigo-400">
+                    <ArrowUp className="h-4 w-4" />
+                  </div>
                 </div>
-                <div className="font-mono-tabular mt-1.5 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold text-slate-900 dark:text-white">
-                    {displayPing > 0 ? displayPing.toFixed(1) : '—'}
-                  </span>
-                  <span className="text-xs font-medium text-slate-400">ms</span>
-                  {displayPing > 0 && (
-                    <span className="text-[11px] text-slate-400">
-                      ± {displayJitter.toFixed(1)} ms
-                    </span>
-                  )}
+
+                <div
+                  className={`glass-inset flex items-center justify-between rounded-2xl px-4 py-3.5 transition-all ${
+                    isSpeedRunning && speedtest.phase === 'ping'
+                      ? 'ring-1 ring-emerald-400/50'
+                      : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <Activity className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>Ping / Jitter</span>
+                    </div>
+                    <div className="font-mono-tabular mt-1 flex items-baseline gap-2">
+                      <AnimatedNumber
+                        value={displayPing}
+                        decimals={1}
+                        className="text-2xl font-bold text-slate-900 dark:text-white"
+                      />
+                      <span className="text-xs font-medium text-slate-400">ms</span>
+                      {displayPing > 0 && (
+                        <span className="text-[11px] text-slate-400">
+                          ±{' '}
+                          <AnimatedNumber value={displayJitter} decimals={1} placeholder="0.0" />{' '}
+                          ms
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 sm:flex dark:text-emerald-400">
+                    <Activity className="h-4 w-4" />
+                  </div>
                 </div>
               </div>
             </div>
