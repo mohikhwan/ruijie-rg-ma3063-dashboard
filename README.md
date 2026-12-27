@@ -89,9 +89,45 @@
   </tr>
 </table>
 
+<br />
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/v0.2.0/network-speedtest-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/v0.2.0/network-speedtest-light.png" />
+    <img alt="v0.2.0 On-Demand 4-Stream WAN Speedtest & Speedometer Gauge" src="docs/assets/v0.2.0/network-speedtest-dark.png" width="100%" />
+  </picture>
+  <sub><em>New in v0.2.0 — Native 4-Stream Router WAN Speedtest with 240° SVG Speedometer Gauge, 60fps Counters &amp; Live WAN Traffic.</em></sub>
+</div>
+
 ---
 
 ## 📸 Screenshots
+
+### New in `v0.2.0` — QoS, Speedtest, Port Controls, Automation & OTA
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Clients, DHCP MAC ACL &amp; Per-Client Network Limit (Light)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/network-clients-qos-light.png" alt="v0.2.0 Clients, DHCP MAC ACL and Network Limit" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>4-Stream WAN Speedtest &amp; Speedometer Gauge (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/network-speedtest-dark.png" alt="v0.2.0 WAN Speedtest and Speedometer Gauge Dark" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Interfaces, RJ45 Switch Port ON/OFF &amp; Live WAN (Light)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/network-interfaces-light.png" alt="v0.2.0 Interfaces and RJ45 Port ON/OFF" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Schedules, LED Night Mode, Full Backup &amp; GitHub OTA (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.2.0/system-schedules-ota-dark.png" alt="v0.2.0 Schedules, LED Night Mode and OTA Update Dark" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ### Desktop — Light & Dark Mode
 
