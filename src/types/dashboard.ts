@@ -104,8 +104,11 @@ export interface NetworkInterface {
   txMbps: number
   rxTotalGb: number
   txTotalGb: number
+  rxPackets?: number
+  txPackets?: number
   uptimeSeconds: number
   mac?: string
+  bridgeMembers?: string[]
 }
 
 export interface SwitchPortInfo {
@@ -113,9 +116,54 @@ export interface SwitchPortInfo {
   label: string
   role: 'WAN' | 'LAN' | string
   connected: boolean
+  enabled?: boolean
   speedMbps: number
   duplex?: 'full' | 'half'
 }
+
+export interface StaticDhcpLease {
+  sectionId: string
+  mac: string
+  ip: string
+  name?: string
+}
+
+export type DhcpAclMode = 'disabled' | 'blacklist' | 'whitelist'
+
+export interface DhcpBlacklistEntry {
+  sectionId?: string
+  mac: string
+  name?: string
+  note?: string
+  addedAt?: string
+  enforced?: boolean
+}
+
+export interface DhcpAccessControl {
+  mode: DhcpAclMode
+  dynamicDhcp: boolean
+  lanDhcpSection: string
+  whitelistCount: number
+  blacklistCount: number
+  blacklist: DhcpBlacklistEntry[]
+  adminIp?: string | null
+  adminMac?: string | null
+}
+
+export type DeviceIconKind =
+  | 'laptop'
+  | 'smartphone'
+  | 'tablet'
+  | 'server'
+  | 'camera'
+  | 'tv'
+  | 'router'
+  | 'ap'
+  | 'switch'
+  | 'nas'
+  | 'printer'
+  | 'gaming'
+  | 'iot'
 
 export type ClientBlockMode = 'wan' | 'full'
 
@@ -129,6 +177,9 @@ export interface ClientControlStatus {
 
 export interface DhcpClient {
   hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  notes?: string
   ip: string
   mac: string
   interface: string
@@ -139,6 +190,10 @@ export interface DhcpClient {
   blockMode?: ClientBlockMode
   limitDownKbps?: number
   limitUpKbps?: number
+  staticLease?: boolean
+  staticLeaseIp?: string
+  staticLeaseName?: string
+  dhcpBlacklisted?: boolean
   isCurrentAdmin?: boolean
   connectionType?: 'wifi' | 'lan'
   band?: string
@@ -267,6 +322,8 @@ export interface DashboardSnapshot {
   interfaces: NetworkInterface[]
   switchPorts?: SwitchPortInfo[]
   clients: DhcpClient[]
+  staticLeases?: StaticDhcpLease[]
+  dhcpAccessControl?: DhcpAccessControl
   clientControlStatus?: ClientControlStatus | null
   processes: ProcessItem[]
   logs: SystemLogEntry[]
