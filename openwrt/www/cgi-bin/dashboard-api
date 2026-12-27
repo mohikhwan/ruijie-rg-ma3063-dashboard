@@ -2019,7 +2019,10 @@ if action == "import_backup" then
 			end
 		end
 		if parsed.alerts.enabled then
-			kept_cron[#kept_cron + 1] = "*/5 * * * * " .. CFG.ALERT_MONITOR_BIN
+			local iv = math.floor(tonumber(parsed.alerts.checkIntervalMin) or 5)
+			if iv < 1 then iv = 1 elseif iv > 60 then iv = 60 end
+			local cron_expr = (iv == 1 and "* * * * *") or (iv == 60 and "0 * * * *") or ("*/" .. tostring(iv) .. " * * * *")
+			kept_cron[#kept_cron + 1] = cron_expr .. " " .. CFG.ALERT_MONITOR_BIN
 		end
 		os.execute("mkdir -p /etc/crontabs")
 		write_file(CFG.CRONTAB_FILE, (#kept_cron > 0 and (table.concat(kept_cron, "\n") .. "\n") or ""))
@@ -2796,6 +2799,7 @@ if action == "get_alerts" then
 		enabled = false,
 		provider = "telegram",
 		parseMode = "html",
+		checkIntervalMin = 5,
 		telegramBotToken = "",
 		telegramChatId = "",
 		telegramThreadId = "",
@@ -2811,6 +2815,7 @@ if action == "get_alerts" then
 		notifyIspDegraded = true,
 	}
 	if cfg.parseMode == nil then cfg.parseMode = "html" end
+	if cfg.checkIntervalMin == nil then cfg.checkIntervalMin = 5 end
 	if cfg.notifyNewDevice == nil then cfg.notifyNewDevice = true end
 	if cfg.notifyIspDegraded == nil then cfg.notifyIspDegraded = true end
 	if cfg.packetLossThreshold == nil then cfg.packetLossThreshold = 20 end
@@ -2827,6 +2832,9 @@ if action == "save_alerts" then
 		send_json({ ok = false, error = "Invalid alert config JSON" }, "400 Bad Request")
 		os.exit(0)
 	end
+	local iv = math.floor(tonumber(parsed.checkIntervalMin) or 5)
+	if iv < 1 then iv = 1 elseif iv > 60 then iv = 60 end
+	parsed.checkIntervalMin = iv
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(CFG.ALERTS_FILE, cjson.encode(parsed))
 	-- Sync cron job cleanly
@@ -2838,7 +2846,8 @@ if action == "save_alerts" then
 		end
 	end
 	if parsed.enabled then
-		kept[#kept + 1] = "*/5 * * * * " .. CFG.ALERT_MONITOR_BIN
+		local cron_expr = (iv == 1 and "* * * * *") or (iv == 60 and "0 * * * *") or ("*/" .. tostring(iv) .. " * * * *")
+		kept[#kept + 1] = cron_expr .. " " .. CFG.ALERT_MONITOR_BIN
 	end
 	os.execute("mkdir -p /etc/crontabs")
 	write_file(CFG.CRONTAB_FILE, (#kept > 0 and (table.concat(kept, "\n") .. "\n") or ""))

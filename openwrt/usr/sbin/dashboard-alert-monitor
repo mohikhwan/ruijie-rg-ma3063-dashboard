@@ -132,7 +132,7 @@ end
 local DEFAULT_TEMPLATES = {
 	header = {
 		enabled = true,
-		body = "📡 <b>{{router_name}}</b> · <code>{{time}}</code>",
+		body = "<b>{{router_name}}</b> · <code>{{time}}</code>",
 	},
 	footer = {
 		enabled = false,
@@ -140,63 +140,63 @@ local DEFAULT_TEMPLATES = {
 	},
 	router_temp_alert = {
 		enabled = true,
-		body = "🔥 <b>Router High Temperature</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)",
+		body = "🔥 🌡️ <b>Router High Temperature</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)",
 	},
 	router_temp_recovery = {
 		enabled = true,
-		body = "🟢 <b>Router Temperature Normal</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}",
+		body = "🟢 🌡️ <b>Router Temperature Normal</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}",
 	},
 	server_temp_alert = {
 		enabled = true,
-		body = "🔴 <b>Server High Temperature</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)",
+		body = "🔴 🖥️ <b>Server High Temperature</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)",
 	},
 	server_temp_recovery = {
 		enabled = true,
-		body = "🟢 <b>Server Temperature Normal</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}",
+		body = "🟢 🖥️ <b>Server Temperature Normal</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}",
 	},
 	server_offline = {
 		enabled = true,
-		body = "🔴 <b>Mini Server Offline</b>\n• {{name}} (<code>{{ip}}</code>)",
+		body = "🔴 🖥️ <b>Mini Server Offline</b>\n• {{name}} (<code>{{ip}}</code>)",
 	},
 	server_online = {
 		enabled = true,
-		body = "🟢 <b>Mini Server Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}",
+		body = "🟢 🖥️ <b>Mini Server Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}",
 	},
 	camera_offline = {
 		enabled = true,
-		body = "🔴 <b>IP Camera Offline</b>\n• {{name}} (<code>{{ip}}</code>)\n• Location: {{location}} · RTSP: {{rtsp_status}}",
+		body = "🔴 📷 <b>IP Camera Offline</b>\n• {{name}} (<code>{{ip}}</code>)\n• Location: {{location}} · RTSP: {{rtsp_status}}",
 	},
 	camera_online = {
 		enabled = true,
-		body = "🟢 <b>IP Camera Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}",
+		body = "🟢 📷 <b>IP Camera Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}",
 	},
 	wan_down = {
 		enabled = true,
-		body = "🔴 <b>WAN Link Disconnected</b>\n• Router: {{router_name}} (<code>{{router_ip}}</code>)",
+		body = "🔴 🌐 <b>WAN Link Disconnected</b>\n• Router: {{router_name}} (<code>{{router_ip}}</code>)",
 	},
 	wan_up = {
 		enabled = true,
-		body = "🟢 <b>WAN Link Reconnected</b>\n• IP: <code>{{ip}}</code> · Downtime: {{downtime}}",
+		body = "🟢 🌐 <b>WAN Link Reconnected</b>\n• IP: <code>{{ip}}</code> · Downtime: {{downtime}}",
 	},
 	wan_ip_changed = {
 		enabled = true,
-		body = "🔵 <b>WAN IP Changed</b>\n• Old: <code>{{old_ip}}</code>\n• New: <code>{{new_ip}}</code>",
+		body = "🔵 🌐 <b>WAN IP Changed</b>\n• Old: <code>{{old_ip}}</code>\n• New: <code>{{new_ip}}</code>",
 	},
 	isp_degraded = {
 		enabled = true,
-		body = "🟡 <b>ISP Health Degraded</b>\n• Latency: <code>{{avg_ms}}ms</code> · Jitter: <code>{{jitter_ms}}ms</code>\n• Packet Loss: <code>{{loss}}%</code>",
+		body = "🟡 📶 <b>ISP Health Degraded</b>\n• Latency: <code>{{avg_ms}}ms</code> · Jitter: <code>{{jitter_ms}}ms</code>\n• Packet Loss: <code>{{loss}}%</code>",
 	},
 	isp_recovered = {
 		enabled = true,
-		body = "🟢 <b>ISP Health Recovered</b>\n• Latency: <code>{{avg_ms}}ms</code> · Loss: <code>{{loss}}%</code> · Duration: {{downtime}}",
+		body = "🟢 📶 <b>ISP Health Recovered</b>\n• Latency: <code>{{avg_ms}}ms</code> · Loss: <code>{{loss}}%</code> · Duration: {{downtime}}",
 	},
 	unknown_device_joined = {
 		enabled = true,
-		body = "🔵 <b>New Unknown Device</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>\n• Link: {{connection}}",
+		body = "🔵 🛡️ <b>New Unknown Device</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>\n• Link: {{connection}}",
 	},
 	unknown_device_left = {
 		enabled = false,
-		body = "⚪ <b>Unknown Device Left</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>",
+		body = "⚪ 🛡️ <b>Unknown Device Left</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>",
 	},
 }
 
@@ -284,7 +284,7 @@ local function read_router_identity()
 		if h ~= "" and h ~= "OpenWrt" then
 			router_name = h
 		else
-			router_name = "Ruijie RG-MA3036"
+			router_name = "Ruijie RG-MA3063"
 		end
 	end
 	return router_name, router_ip
@@ -928,9 +928,10 @@ else
 end
 
 -- 6. Detect recovered items & render accurate recovery templates with LIVE telemetry
+local fallback_interval_sec = (tonumber(cfg.checkIntervalMin) or 5) * 60
 for state_key, prev_entry in pairs(prev_state) do
 	if not curr_state[state_key] then
-		local triggered_at = (type(prev_entry) == "table" and tonumber(prev_entry.triggeredAt)) or (now_ts - 300)
+		local triggered_at = (type(prev_entry) == "table" and tonumber(prev_entry.triggeredAt)) or (now_ts - fallback_interval_sec)
 		local downtime = format_downtime(now_ts - triggered_at)
 		local saved_vars = (type(prev_entry) == "table" and type(prev_entry.vars) == "table") and prev_entry.vars or {}
 

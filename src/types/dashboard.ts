@@ -395,6 +395,7 @@ export interface AlertConfig {
   enabled: boolean
   provider: 'telegram' | 'ntfy' | 'discord'
   parseMode?: 'html' | 'plain'
+  checkIntervalMin?: number
   telegramBotToken: string
   telegramChatId: string
   telegramThreadId: string

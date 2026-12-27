@@ -525,6 +525,7 @@ export const DEFAULT_ALERT_CONFIG: AlertConfig = {
   enabled: false,
   provider: 'telegram',
   parseMode: 'html',
+  checkIntervalMin: 5,
   telegramBotToken: '',
   telegramChatId: '',
   telegramThreadId: '',
@@ -552,10 +553,16 @@ export async function fetchAlertConfig(settings: DashboardSettings): Promise<Ale
     const { data, parseError } = await safeReadJson(res)
     if (parseError || !res.ok || isOutdatedActionFallback(res, data)) return DEFAULT_ALERT_CONFIG
     const parsed = data as Partial<AlertConfig>
+    const rawInterval = Number(parsed.checkIntervalMin)
+    const checkIntervalMin =
+      Number.isFinite(rawInterval) && rawInterval >= 1 && rawInterval <= 60
+        ? Math.floor(rawInterval)
+        : 5
     const merged: AlertConfig = {
       ...DEFAULT_ALERT_CONFIG,
       ...parsed,
       parseMode: parsed.parseMode === 'plain' ? 'plain' : 'html',
+      checkIntervalMin,
     }
     merged.templates = hydrateAlertTemplates(merged)
     return merged

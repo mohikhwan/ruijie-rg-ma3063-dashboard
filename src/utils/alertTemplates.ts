@@ -41,7 +41,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     category: 'layout',
     kind: 'layout',
     defaultEnabled: true,
-    defaultBody: '📡 <b>{{router_name}}</b> · <code>{{time}}</code>',
+    defaultBody: '<b>{{router_name}}</b> · <code>{{time}}</code>',
     variables: ['router_name', 'router_ip', 'time', 'date'],
   },
   {
@@ -62,7 +62,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'alert',
     defaultEnabled: true,
     defaultBody:
-      '🔥 <b>Router High Temperature</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)',
+      '🔥 🌡️ <b>Router High Temperature</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)',
     variables: ['router_name', 'router_ip', 'temp', 'threshold', 'zone', 'time'],
   },
   {
@@ -73,7 +73,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'recovery',
     defaultEnabled: true,
     defaultBody:
-      '🟢 <b>Router Temperature Normal</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}',
+      '🟢 🌡️ <b>Router Temperature Normal</b>\n• {{router_name}} ({{zone}})\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}',
     variables: ['router_name', 'temp', 'threshold', 'zone', 'downtime', 'time'],
   },
   {
@@ -84,7 +84,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'alert',
     defaultEnabled: true,
     defaultBody:
-      '🔴 <b>Server High Temperature</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)',
+      '🔴 🖥️ <b>Server High Temperature</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> (limit {{threshold}}°C)',
     variables: ['name', 'hostname', 'ip', 'temp', 'threshold', 'time'],
   },
   {
@@ -95,7 +95,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'recovery',
     defaultEnabled: true,
     defaultBody:
-      '🟢 <b>Server Temperature Normal</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}',
+      '🟢 🖥️ <b>Server Temperature Normal</b>\n• {{name}} (<code>{{ip}}</code>)\n• Temp: <code>{{temp}}°C</code> · Duration: {{downtime}}',
     variables: ['name', 'hostname', 'ip', 'temp', 'threshold', 'downtime'],
   },
   {
@@ -105,7 +105,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     category: 'servers',
     kind: 'alert',
     defaultEnabled: true,
-    defaultBody: '🔴 <b>Mini Server Offline</b>\n• {{name}} (<code>{{ip}}</code>)',
+    defaultBody: '🔴 🖥️ <b>Mini Server Offline</b>\n• {{name}} (<code>{{ip}}</code>)',
     variables: ['name', 'hostname', 'ip', 'time', 'date'],
   },
   {
@@ -116,7 +116,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'recovery',
     defaultEnabled: true,
     defaultBody:
-      '🟢 <b>Mini Server Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}',
+      '🟢 🖥️ <b>Mini Server Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}',
     variables: ['name', 'hostname', 'ip', 'latency', 'downtime'],
   },
   {
@@ -127,7 +127,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'alert',
     defaultEnabled: true,
     defaultBody:
-      '🔴 <b>IP Camera Offline</b>\n• {{name}} (<code>{{ip}}</code>)\n• Location: {{location}} · RTSP: {{rtsp_status}}',
+      '🔴 📷 <b>IP Camera Offline</b>\n• {{name}} (<code>{{ip}}</code>)\n• Location: {{location}} · RTSP: {{rtsp_status}}',
     variables: ['name', 'ip', 'location', 'rtsp_status', 'time'],
   },
   {
@@ -138,7 +138,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'recovery',
     defaultEnabled: true,
     defaultBody:
-      '🟢 <b>IP Camera Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}',
+      '🟢 📷 <b>IP Camera Back Online</b>\n• {{name}} (<code>{{ip}}</code>)\n• Latency: <code>{{latency}}ms</code> · Downtime: {{downtime}}',
     variables: ['name', 'ip', 'location', 'latency', 'rtsp_status', 'downtime'],
   },
   {
@@ -149,7 +149,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'alert',
     defaultEnabled: true,
     defaultBody:
-      '🔴 <b>WAN Link Disconnected</b>\n• Router: {{router_name}} (<code>{{router_ip}}</code>)',
+      '🔴 🌐 <b>WAN Link Disconnected</b>\n• Router: {{router_name}} (<code>{{router_ip}}</code>)',
     variables: ['router_name', 'router_ip', 'time', 'date'],
   },
   {
@@ -159,7 +159,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     category: 'wan',
     kind: 'recovery',
     defaultEnabled: true,
-    defaultBody: '🟢 <b>WAN Link Reconnected</b>\n• IP: <code>{{ip}}</code> · Downtime: {{downtime}}',
+    defaultBody: '🟢 🌐 <b>WAN Link Reconnected</b>\n• IP: <code>{{ip}}</code> · Downtime: {{downtime}}',
     variables: ['ip', 'downtime', 'router_name', 'time'],
   },
   {
@@ -170,7 +170,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'info',
     defaultEnabled: true,
     defaultBody:
-      '🔵 <b>WAN IP Changed</b>\n• Old: <code>{{old_ip}}</code>\n• New: <code>{{new_ip}}</code>',
+      '🔵 🌐 <b>WAN IP Changed</b>\n• Old: <code>{{old_ip}}</code>\n• New: <code>{{new_ip}}</code>',
     variables: ['old_ip', 'new_ip', 'router_name', 'time'],
   },
   {
@@ -181,7 +181,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'alert',
     defaultEnabled: true,
     defaultBody:
-      '🟡 <b>ISP Health Degraded</b>\n• Latency: <code>{{avg_ms}}ms</code> · Jitter: <code>{{jitter_ms}}ms</code>\n• Packet Loss: <code>{{loss}}%</code>',
+      '🟡 📶 <b>ISP Health Degraded</b>\n• Latency: <code>{{avg_ms}}ms</code> · Jitter: <code>{{jitter_ms}}ms</code>\n• Packet Loss: <code>{{loss}}%</code>',
     variables: ['avg_ms', 'jitter_ms', 'loss', 'time'],
   },
   {
@@ -192,7 +192,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'recovery',
     defaultEnabled: true,
     defaultBody:
-      '🟢 <b>ISP Health Recovered</b>\n• Latency: <code>{{avg_ms}}ms</code> · Loss: <code>{{loss}}%</code> · Duration: {{downtime}}',
+      '🟢 📶 <b>ISP Health Recovered</b>\n• Latency: <code>{{avg_ms}}ms</code> · Loss: <code>{{loss}}%</code> · Duration: {{downtime}}',
     variables: ['avg_ms', 'jitter_ms', 'loss', 'downtime'],
   },
   {
@@ -203,7 +203,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'info',
     defaultEnabled: true,
     defaultBody:
-      '🔵 <b>New Unknown Device</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>\n• Link: {{connection}}',
+      '🔵 🛡️ <b>New Unknown Device</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>\n• Link: {{connection}}',
     variables: ['name', 'hostname', 'ip', 'mac', 'connection', 'band', 'ssid', 'rssi', 'port'],
   },
   {
@@ -214,7 +214,7 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     kind: 'recovery',
     defaultEnabled: false,
     defaultBody:
-      '⚪ <b>Unknown Device Left</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>',
+      '⚪ 🛡️ <b>Unknown Device Left</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>',
     variables: ['name', 'hostname', 'ip', 'mac', 'connection', 'downtime'],
   },
 ]
@@ -224,7 +224,7 @@ export const RECOVERY_TEMPLATE_KEYS: AlertTemplateKey[] = ALERT_TEMPLATE_DEFINIT
 ).map((d) => d.key)
 
 export const PREVIEW_MOCK_VARS: Record<string, string> = {
-  router_name: 'Ruijie RG-MA3036',
+  router_name: 'Ruijie RG-MA3063',
   router_ip: '192.168.1.1',
   time: '06:40',
   date: '2026-12-27',
