@@ -41,6 +41,36 @@ export interface WanEventEntry {
   detail: string
 }
 
+export type SpeedtestPhase = 'idle' | 'ping' | 'download' | 'upload' | 'done' | 'cancelled' | 'error'
+
+export interface SpeedtestHistoryItem {
+  testedAt: string
+  downloadMbps: number
+  uploadMbps: number
+  pingMs: number
+  jitterMs: number
+  server: string
+  protocol?: 'https' | 'http'
+  streams?: number
+}
+
+export interface SpeedtestStatus {
+  status: 'idle' | 'running' | 'done' | 'cancelled' | 'error'
+  phase: SpeedtestPhase
+  startedAt?: number
+  elapsedSec: number
+  downloadMbps: number
+  uploadMbps: number
+  pingMs: number
+  jitterMs: number
+  server: string
+  protocol?: 'https' | 'http'
+  streams?: number
+  testedAt: string
+  error?: string
+  history: SpeedtestHistoryItem[]
+}
+
 export interface IspHealthInfo {
   overallStatus: 'healthy' | 'degraded' | 'down'
   avgLatencyMs: number
@@ -104,8 +134,11 @@ export interface NetworkInterface {
   txMbps: number
   rxTotalGb: number
   txTotalGb: number
+  rxPackets?: number
+  txPackets?: number
   uptimeSeconds: number
   mac?: string
+  bridgeMembers?: string[]
 }
 
 export interface SwitchPortInfo {
@@ -113,18 +146,87 @@ export interface SwitchPortInfo {
   label: string
   role: 'WAN' | 'LAN' | string
   connected: boolean
+  enabled?: boolean
   speedMbps: number
   duplex?: 'full' | 'half'
 }
 
+export interface StaticDhcpLease {
+  sectionId: string
+  mac: string
+  ip: string
+  name?: string
+}
+
+export type DhcpAclMode = 'disabled' | 'blacklist' | 'whitelist'
+
+export interface DhcpBlacklistEntry {
+  sectionId?: string
+  mac: string
+  name?: string
+  note?: string
+  addedAt?: string
+  enforced?: boolean
+}
+
+export interface DhcpAccessControl {
+  mode: DhcpAclMode
+  dynamicDhcp: boolean
+  lanDhcpSection: string
+  whitelistCount: number
+  blacklistCount: number
+  blacklist: DhcpBlacklistEntry[]
+  adminIp?: string | null
+  adminMac?: string | null
+}
+
+export type DeviceIconKind =
+  | 'laptop'
+  | 'smartphone'
+  | 'tablet'
+  | 'server'
+  | 'camera'
+  | 'tv'
+  | 'router'
+  | 'ap'
+  | 'switch'
+  | 'nas'
+  | 'printer'
+  | 'gaming'
+  | 'iot'
+
+export type ClientBlockMode = 'wan' | 'full'
+
+export interface ClientControlStatus {
+  shaperEngine: 'tc-htb' | 'iptables-hashlimit' | 'none' | string
+  wanDevice?: string
+  fastPathMode?: string
+  appliedRules?: number
+  blockedCount: number
+  limitedCount: number
+  appliedAt?: string
+}
+
 export interface DhcpClient {
   hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  notes?: string
   ip: string
   mac: string
   interface: string
   leaseExpires: string
   active: boolean
   trusted?: boolean
+  blocked?: boolean
+  blockMode?: ClientBlockMode
+  limitDownKbps?: number
+  limitUpKbps?: number
+  staticLease?: boolean
+  staticLeaseIp?: string
+  staticLeaseName?: string
+  dhcpBlacklisted?: boolean
+  isCurrentAdmin?: boolean
   connectionType?: 'wifi' | 'lan'
   band?: string
   ssid?: string
@@ -252,6 +354,9 @@ export interface DashboardSnapshot {
   interfaces: NetworkInterface[]
   switchPorts?: SwitchPortInfo[]
   clients: DhcpClient[]
+  staticLeases?: StaticDhcpLease[]
+  dhcpAccessControl?: DhcpAccessControl
+  clientControlStatus?: ClientControlStatus | null
   processes: ProcessItem[]
   logs: SystemLogEntry[]
   conntrack: {
