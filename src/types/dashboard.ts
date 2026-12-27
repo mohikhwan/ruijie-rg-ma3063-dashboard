@@ -41,6 +41,36 @@ export interface WanEventEntry {
   detail: string
 }
 
+export type SpeedtestPhase = 'idle' | 'ping' | 'download' | 'upload' | 'done' | 'cancelled' | 'error'
+
+export interface SpeedtestHistoryItem {
+  testedAt: string
+  downloadMbps: number
+  uploadMbps: number
+  pingMs: number
+  jitterMs: number
+  server: string
+  protocol?: 'https' | 'http'
+  streams?: number
+}
+
+export interface SpeedtestStatus {
+  status: 'idle' | 'running' | 'done' | 'cancelled' | 'error'
+  phase: SpeedtestPhase
+  startedAt?: number
+  elapsedSec: number
+  downloadMbps: number
+  uploadMbps: number
+  pingMs: number
+  jitterMs: number
+  server: string
+  protocol?: 'https' | 'http'
+  streams?: number
+  testedAt: string
+  error?: string
+  history: SpeedtestHistoryItem[]
+}
+
 export interface IspHealthInfo {
   overallStatus: 'healthy' | 'degraded' | 'down'
   avgLatencyMs: number

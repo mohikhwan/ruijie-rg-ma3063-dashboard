@@ -42,6 +42,7 @@ cp openwrt/www/favicon.ico "${TMP_STAGE}/www/favicon.ico"
 cp openwrt/www/cgi-bin/dashboard-api "${TMP_STAGE}/www/cgi-bin/dashboard-api"
 cp openwrt/usr/sbin/dashboard-alert-monitor "${TMP_STAGE}/usr/sbin/dashboard-alert-monitor"
 cp openwrt/usr/sbin/dashboard-client-control "${TMP_STAGE}/usr/sbin/dashboard-client-control"
+cp openwrt/usr/sbin/dashboard-speedtest "${TMP_STAGE}/usr/sbin/dashboard-speedtest"
 cp openwrt/etc/init.d/dashboard-client-control "${TMP_STAGE}/etc/init.d/dashboard-client-control"
 cp openwrt/etc/firewall.dashboard-clients "${TMP_STAGE}/etc/firewall.dashboard-clients"
 cp openwrt/usr/lib/lua/luci/controller/admin/dashboard.lua "${TMP_STAGE}/usr/lib/lua/luci/controller/admin/dashboard.lua"
@@ -111,6 +112,7 @@ install_file "$TMP_STAGE/www/favicon.ico" /www/favicon.ico 644
 install_file "$TMP_STAGE/www/cgi-bin/dashboard-api" /www/cgi-bin/dashboard-api 755
 install_file "$TMP_STAGE/usr/sbin/dashboard-alert-monitor" /usr/sbin/dashboard-alert-monitor 755
 install_file "$TMP_STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-client-control 755
+install_file "$TMP_STAGE/usr/sbin/dashboard-speedtest" /usr/sbin/dashboard-speedtest 755
 install_file "$TMP_STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
 install_file "$TMP_STAGE/etc/firewall.dashboard-clients" /etc/firewall.dashboard-clients 755
 install_file "$TMP_STAGE/usr/lib/lua/luci/controller/admin/dashboard.lua" /usr/lib/lua/luci/controller/admin/dashboard.lua 644

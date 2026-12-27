@@ -62,6 +62,7 @@ try {
     Copy-Item -Path "openwrt\www\cgi-bin\dashboard-api" -Destination (Join-Path $TmpStage "www\cgi-bin\dashboard-api") -Force
     Copy-Item -Path "openwrt\usr\sbin\dashboard-alert-monitor" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-alert-monitor") -Force
     Copy-Item -Path "openwrt\usr\sbin\dashboard-client-control" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-client-control") -Force
+    Copy-Item -Path "openwrt\usr\sbin\dashboard-speedtest" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-speedtest") -Force
     Copy-Item -Path "openwrt\etc\init.d\dashboard-client-control" -Destination (Join-Path $TmpStage "etc\init.d\dashboard-client-control") -Force
     Copy-Item -Path "openwrt\etc\firewall.dashboard-clients" -Destination (Join-Path $TmpStage "etc\firewall.dashboard-clients") -Force
     Copy-Item -Path "openwrt\usr\lib\lua\luci\controller\admin\dashboard.lua" -Destination (Join-Path $TmpStage "usr\lib\lua\luci\controller\admin\dashboard.lua") -Force
@@ -105,6 +106,7 @@ install_file "$STAGE/www/favicon.ico" /www/favicon.ico 644
 install_file "$STAGE/www/cgi-bin/dashboard-api" /www/cgi-bin/dashboard-api 755
 install_file "$STAGE/usr/sbin/dashboard-alert-monitor" /usr/sbin/dashboard-alert-monitor 755
 install_file "$STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-client-control 755
+install_file "$STAGE/usr/sbin/dashboard-speedtest" /usr/sbin/dashboard-speedtest 755
 install_file "$STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
 install_file "$STAGE/etc/firewall.dashboard-clients" /etc/firewall.dashboard-clients 755
 install_file "$STAGE/usr/lib/lua/luci/controller/admin/dashboard.lua" /usr/lib/lua/luci/controller/admin/dashboard.lua 644

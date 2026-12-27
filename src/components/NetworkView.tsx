@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -16,6 +16,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Play,
   Plus,
   Power,
   Radio,
@@ -25,6 +26,7 @@ import {
   ShieldCheck,
   ShieldOff,
   Sparkles,
+  Square,
   Trash2,
   Users,
   Wifi,
@@ -32,16 +34,24 @@ import {
 } from 'lucide-react'
 import type {
   ClientBlockMode,
+  DashboardSettings,
   DashboardSnapshot,
   DeviceIconKind,
   DhcpAclMode,
   DhcpBlacklistEntry,
   DhcpClient,
+  SpeedtestStatus,
   StaticDhcpLease,
   SwitchPortInfo,
   TelemetryPoint,
 } from '../types/dashboard'
-import type { SaveDeviceMetaPayload } from '../services/api'
+import {
+  EMPTY_SPEEDTEST_STATUS,
+  cancelWanSpeedtest,
+  fetchSpeedtestStatus,
+  startWanSpeedtest,
+  type SaveDeviceMetaPayload,
+} from '../services/api'
 import {
   DEVICE_ICON_OPTIONS,
   getClientDisplayName,
@@ -49,10 +59,12 @@ import {
 } from '../utils/deviceIcons'
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
+import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
 
 interface NetworkViewProps {
   snapshot: DashboardSnapshot
   history: TelemetryPoint[]
+  settings: DashboardSettings
   searchQuery: string
   onTrustDevice?: (client: DhcpClient) => Promise<void>
   onUntrustDevice?: (mac: string) => Promise<void>
@@ -320,6 +332,7 @@ function formatPackets(pkts?: number): string {
 export const NetworkView: React.FC<NetworkViewProps> = ({
   snapshot,
   history,
+  settings,
   searchQuery,
   onTrustDevice,
   onUntrustDevice,
@@ -366,7 +379,90 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [leaseError, setLeaseError] = useState<string | null>(null)
   const [aclError, setAclError] = useState<string | null>(null)
   const [actionMenu, setActionMenu] = useState<ActionMenuState | null>(null)
+  const [speedtest, setSpeedtest] = useState<SpeedtestStatus>(EMPTY_SPEEDTEST_STATUS)
+  const [speedProtocol, setSpeedProtocol] = useState<'https' | 'http'>('http')
+  const [speedActionBusy, setSpeedActionBusy] = useState(false)
+  const [speedLocalError, setSpeedLocalError] = useState<string | null>(null)
   const { interfaces, clients } = snapshot
+
+  const refreshSpeedtest = useCallback(async () => {
+    const next = await fetchSpeedtestStatus(settings)
+    setSpeedtest(next)
+  }, [settings])
+
+  useEffect(() => {
+    void refreshSpeedtest()
+  }, [refreshSpeedtest])
+
+  useEffect(() => {
+    if (speedtest.status !== 'running') return
+    const timer = setInterval(() => {
+      void refreshSpeedtest()
+    }, 1200)
+    return () => clearInterval(timer)
+  }, [speedtest.status, refreshSpeedtest])
+
+  const handleRunSpeedtest = async () => {
+    setSpeedActionBusy(true)
+    setSpeedLocalError(null)
+    const res = await startWanSpeedtest(settings, speedProtocol)
+    if (res.ok) {
+      setSpeedtest((prev) => ({
+        ...prev,
+        status: 'running',
+        phase: 'ping',
+        elapsedSec: 0,
+        downloadMbps: 0,
+        uploadMbps: 0,
+        pingMs: 0,
+        jitterMs: 0,
+        protocol: speedProtocol,
+        error: '',
+      }))
+    } else {
+      setSpeedLocalError(res.error || 'Failed to start WAN speedtest.')
+    }
+    setSpeedActionBusy(false)
+  }
+
+  const handleCancelSpeedtest = async () => {
+    setSpeedActionBusy(true)
+    await cancelWanSpeedtest(settings)
+    await refreshSpeedtest()
+    setSpeedActionBusy(false)
+  }
+
+  const isSpeedRunning = speedtest.status === 'running'
+  const latestRun = speedtest.history[0]
+  const displayDown =
+    isSpeedRunning || speedtest.status === 'done'
+      ? speedtest.downloadMbps
+      : (latestRun?.downloadMbps ?? 0)
+  const displayUp =
+    isSpeedRunning || speedtest.status === 'done'
+      ? speedtest.uploadMbps
+      : (latestRun?.uploadMbps ?? 0)
+  const displayPing =
+    isSpeedRunning || speedtest.status === 'done' ? speedtest.pingMs : (latestRun?.pingMs ?? 0)
+  const displayJitter =
+    isSpeedRunning || speedtest.status === 'done'
+      ? speedtest.jitterMs
+      : (latestRun?.jitterMs ?? 0)
+  const displayTestedAt = speedtest.testedAt || latestRun?.testedAt || ''
+  const speedErrorMsg = speedLocalError || (speedtest.status === 'error' ? speedtest.error : '')
+
+  const phaseLabel =
+    speedtest.phase === 'ping'
+      ? 'Measuring Ping & Jitter...'
+      : speedtest.phase === 'download'
+        ? 'Testing Download Throughput...'
+        : speedtest.phase === 'upload'
+          ? 'Testing Upload Throughput...'
+          : speedtest.status === 'cancelled'
+            ? 'Speedtest cancelled'
+            : speedtest.status === 'done'
+              ? 'Speedtest complete'
+              : 'Ready to measure direct router WAN speed'
   const staticLeases: StaticDhcpLease[] = snapshot.staticLeases ?? []
   const dhcpAcl = snapshot.dhcpAccessControl ?? {
     mode: 'disabled' as DhcpAclMode,
@@ -1158,16 +1254,20 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           >
             <Activity className="h-3.5 w-3.5" />
             ISP &amp; WAN Traffic
-            {snapshot.ispHealth && (
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  snapshot.ispHealth.overallStatus === 'healthy'
-                    ? 'bg-emerald-500'
-                    : snapshot.ispHealth.overallStatus === 'degraded'
-                    ? 'bg-amber-500'
-                    : 'bg-rose-500'
-                }`}
-              />
+            {isSpeedRunning ? (
+              <span className="h-2 w-2 rounded-full bg-sky-500 animate-pulse-dot" />
+            ) : (
+              snapshot.ispHealth && (
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    snapshot.ispHealth.overallStatus === 'healthy'
+                      ? 'bg-emerald-500'
+                      : snapshot.ispHealth.overallStatus === 'degraded'
+                      ? 'bg-amber-500'
+                      : 'bg-rose-500'
+                  }`}
+                />
+              )
             )}
           </button>
           <button
@@ -1222,46 +1322,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       {/* TAB 2: ISP & WAN Traffic */}
       {networkTab === 'isp' && (
         <div className="space-y-4">
-          {/* Live Aggregate WAN Chart */}
-          <section className="glass-panel rounded-3xl p-5 sm:p-6">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Real-Time WAN Traffic
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Router Up{' '}
-                  <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
-                    {formatShortUptime(snapshot.system.uptimeSeconds)}
-                  </span>
-                  {wanIface && (
-                    <>
-                      {' '}· WAN Up{' '}
-                      <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
-                        {formatShortUptime(wanIface.uptimeSeconds)}
-                      </span>
-                    </>
-                  )}
-                </p>
-              </div>
-              <div className="flex items-center gap-4 text-xs">
-                <span className="flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-400">
-                  <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
-                  Download (Rx)
-                </span>
-                <span className="flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400">
-                  <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
-                  Upload (Tx)
-                </span>
-              </div>
-            </div>
-            <DualThroughputChart
-              rxValues={history.map((h) => h.rxMbps)}
-              txValues={history.map((h) => h.txMbps)}
-              height={165}
-            />
-          </section>
-
           {/* ISP Health Monitor (Multi-Target Latency, Jitter, Loss & WAN Events) */}
           {snapshot.ispHealth && (
             <section className="glass-panel rounded-3xl p-5 sm:p-6">
@@ -1422,6 +1482,339 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </div>
             </section>
           )}
+
+          {/* Live Aggregate WAN Chart */}
+          <section className="glass-panel rounded-3xl p-5 sm:p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Real-Time WAN Traffic
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Router Up{' '}
+                  <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                    {formatShortUptime(snapshot.system.uptimeSeconds)}
+                  </span>
+                  {wanIface && (
+                    <>
+                      {' '}· WAN Up{' '}
+                      <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                        {formatShortUptime(wanIface.uptimeSeconds)}
+                      </span>
+                    </>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-4 text-xs">
+                <span className="flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-400">
+                  <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
+                  Download (Rx)
+                </span>
+                <span className="flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400">
+                  <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
+                  Upload (Tx)
+                </span>
+              </div>
+            </div>
+            <DualThroughputChart
+              rxValues={history.map((h) => h.rxMbps)}
+              txValues={history.map((h) => h.txMbps)}
+              height={165}
+            />
+          </section>
+
+          {/* On-Demand WAN Speedtest (Native Multi-Stream Router Measurement) */}
+          <section className="glass-panel rounded-3xl p-5 sm:p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+                  <Gauge className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                      On-Demand WAN Speedtest
+                    </h3>
+                    {isSpeedRunning && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/12 px-2.5 py-0.5 text-[10.5px] font-semibold text-sky-700 dark:text-sky-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-sky-500 animate-pulse-dot" />
+                        {phaseLabel} ({speedtest.elapsedSec}s)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Multi-stream test directly on router ({speedtest.server}
+                    {speedtest.streams ? ` · ${speedtest.streams} streams` : ''})
+                    {displayTestedAt && !isSpeedRunning ? (
+                      <>
+                        {' '}· Last run{' '}
+                        <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                          {displayTestedAt}
+                        </span>
+                      </>
+                    ) : null}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-0.5 rounded-xl bg-slate-900/[0.05] p-1 text-[11px] dark:bg-white/[0.06]">
+                  <button
+                    type="button"
+                    disabled={isSpeedRunning}
+                    onClick={() => setSpeedProtocol('http')}
+                    title="Plain HTTP avoids IPQ5018 TLS CPU bottleneck on high-speed fiber (recommended)"
+                    className={`rounded-lg px-2.5 py-1 font-semibold transition-colors disabled:opacity-50 ${
+                      speedProtocol === 'http'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    HTTP Fast
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSpeedRunning}
+                    onClick={() => setSpeedProtocol('https')}
+                    className={`rounded-lg px-2.5 py-1 font-semibold transition-colors disabled:opacity-50 ${
+                      speedProtocol === 'https'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    HTTPS
+                  </button>
+                </div>
+
+                {isSpeedRunning ? (
+                  <button
+                    type="button"
+                    disabled={speedActionBusy}
+                    onClick={() => void handleCancelSpeedtest()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    Cancel
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={speedActionBusy}
+                    onClick={() => void handleRunSpeedtest()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-60"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Run Speedtest
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 3-step live phase indicator */}
+            {isSpeedRunning && (
+              <div className="mb-4 grid grid-cols-3 gap-2 text-[11px]">
+                {(
+                  [
+                    { id: 'ping', label: '1. Ping & Jitter' },
+                    { id: 'download', label: '2. Download' },
+                    { id: 'upload', label: '3. Upload' },
+                  ] as const
+                ).map((step, idx) => {
+                  const phaseIdx =
+                    speedtest.phase === 'ping' ? 0 : speedtest.phase === 'download' ? 1 : 2
+                  const done = idx < phaseIdx
+                  const active = idx === phaseIdx
+                  return (
+                    <div
+                      key={step.id}
+                      className={`rounded-xl border px-3 py-2 font-semibold transition-colors ${
+                        active
+                          ? 'border-sky-400/50 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                          : done
+                            ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-200/70 bg-slate-900/[0.02] text-slate-400 dark:border-white/10 dark:bg-white/[0.03]'
+                      }`}
+                    >
+                      {step.label}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            {speedErrorMsg && (
+              <div className="mb-4 flex items-center gap-2 rounded-2xl bg-rose-500/12 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{speedErrorMsg}</span>
+              </div>
+            )}
+
+            {/* Speedometer Gauge + Animated Metric Tiles */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="lg:col-span-5">
+                <SpeedtestGauge
+                  downloadMbps={displayDown}
+                  uploadMbps={displayUp}
+                  pingMs={displayPing}
+                  phase={speedtest.phase}
+                  isRunning={isSpeedRunning}
+                  elapsedSec={speedtest.elapsedSec}
+                  protocol={speedtest.protocol || latestRun?.protocol}
+                  streams={speedtest.streams || latestRun?.streams}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:col-span-7 lg:grid-cols-1">
+                <div
+                  className={`glass-inset flex items-center justify-between rounded-2xl px-4 py-3.5 transition-all ${
+                    isSpeedRunning && speedtest.phase === 'download'
+                      ? 'ring-1 ring-sky-400/50'
+                      : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <ArrowDown className="h-3.5 w-3.5 text-sky-500" />
+                      <span>Download</span>
+                    </div>
+                    <div className="font-mono-tabular mt-1 flex items-baseline gap-1.5">
+                      <AnimatedNumber
+                        value={displayDown}
+                        decimals={2}
+                        className="text-2xl font-bold text-slate-900 dark:text-white"
+                      />
+                      <span className="text-xs font-medium text-slate-400">Mbps</span>
+                    </div>
+                  </div>
+                  <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 sm:flex dark:text-sky-400">
+                    <ArrowDown className="h-4 w-4" />
+                  </div>
+                </div>
+
+                <div
+                  className={`glass-inset flex items-center justify-between rounded-2xl px-4 py-3.5 transition-all ${
+                    isSpeedRunning && speedtest.phase === 'upload'
+                      ? 'ring-1 ring-violet-400/50'
+                      : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <ArrowUp className="h-3.5 w-3.5 text-indigo-500" />
+                      <span>Upload</span>
+                    </div>
+                    <div className="font-mono-tabular mt-1 flex items-baseline gap-1.5">
+                      <AnimatedNumber
+                        value={displayUp}
+                        decimals={2}
+                        className="text-2xl font-bold text-slate-900 dark:text-white"
+                      />
+                      <span className="text-xs font-medium text-slate-400">Mbps</span>
+                    </div>
+                  </div>
+                  <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 sm:flex dark:text-indigo-400">
+                    <ArrowUp className="h-4 w-4" />
+                  </div>
+                </div>
+
+                <div
+                  className={`glass-inset flex items-center justify-between rounded-2xl px-4 py-3.5 transition-all ${
+                    isSpeedRunning && speedtest.phase === 'ping'
+                      ? 'ring-1 ring-emerald-400/50'
+                      : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <Activity className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>Ping / Jitter</span>
+                    </div>
+                    <div className="font-mono-tabular mt-1 flex items-baseline gap-2">
+                      <AnimatedNumber
+                        value={displayPing}
+                        decimals={1}
+                        className="text-2xl font-bold text-slate-900 dark:text-white"
+                      />
+                      <span className="text-xs font-medium text-slate-400">ms</span>
+                      {displayPing > 0 && (
+                        <span className="text-[11px] text-slate-400">
+                          ±{' '}
+                          <AnimatedNumber value={displayJitter} decimals={1} placeholder="0.0" />{' '}
+                          ms
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 sm:flex dark:text-emerald-400">
+                    <Activity className="h-4 w-4" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Recent Speedtest History + Sparkline */}
+            {speedtest.history.length > 0 && (
+              <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+                <div className="glass-inset rounded-2xl p-3.5 lg:col-span-5">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Download Trend
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-slate-400">
+                      {speedtest.history.length} runs
+                    </span>
+                  </div>
+                  <Sparkline
+                    values={[...speedtest.history].reverse().map((r) => r.downloadMbps)}
+                    color="#6366f1"
+                    height={52}
+                  />
+                </div>
+
+                <div className="glass-inset rounded-2xl p-3.5 lg:col-span-7">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Recent Speedtest Runs
+                    </span>
+                    <span className="text-[10.5px] text-slate-400">Saved on router</span>
+                  </div>
+                  <div className="max-h-[92px] space-y-1.5 overflow-y-auto pr-1 text-[11px]">
+                    {speedtest.history.slice(0, 6).map((run, idx) => (
+                      <div
+                        key={`${run.testedAt}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                          {run.testedAt}
+                        </span>
+                        <div className="font-mono-tabular flex items-center gap-3">
+                          <span className="font-semibold text-sky-600 dark:text-sky-400">
+                            ↓ {run.downloadMbps.toFixed(1)} Mbps
+                          </span>
+                          <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                            ↑ {run.uploadMbps.toFixed(1)} Mbps
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-300">
+                            {run.pingMs.toFixed(1)} ms
+                          </span>
+                          {run.protocol && (
+                            <span className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 text-[9.5px] uppercase text-slate-500 dark:bg-white/10 dark:text-slate-300">
+                              {run.protocol}
+                              {run.streams ? ` ×${run.streams}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <p className="mt-3 text-[11px] text-slate-400">
+              Uses 4 parallel streams directly on the router (use <strong>HTTP Fast</strong> on 300–500 Mbps+ fiber to avoid IPQ5018 TLS CPU limits; forwarded client speed via hardware offload can still exceed router-local curl speed).
+            </p>
+          </section>
         </div>
       )}
 
