@@ -3,6 +3,7 @@ import type {
   ArmMiniServer,
   DashboardSettings,
   DashboardSnapshot,
+  DhcpAclMode,
   DhcpClient,
   IpCamera,
   NavSection,
@@ -10,6 +11,8 @@ import type {
   ThemeMode,
 } from './types/dashboard'
 import {
+  addDhcpBlacklist,
+  bindStaticDhcpLease,
   checkAuthStatus,
   exportDashboardBackup,
   fetchDashboardSnapshot,
@@ -26,11 +29,19 @@ import {
   rebootRouterDevice,
   reconnectRouterWan,
   releaseRouterRam,
+  removeDhcpBlacklist,
+  saveClientDeviceMeta,
   saveSettings,
+  setDhcpAclMode,
+  setNetworkInterfaceState,
+  setSwitchPortState,
   trustAllClientDevices,
   trustClientDevice,
+  unbindStaticDhcpLease,
   untrustClientDevice,
+  whitelistAllDhcpClients,
 } from './services/api'
+import type { SaveDeviceMetaPayload } from './services/api'
 import { generateFallbackSnapshot } from './services/mockData'
 import { LoginView } from './components/LoginView'
 import { Sidebar } from './components/Sidebar'
@@ -462,8 +473,214 @@ export const App: React.FC = () => {
     }
   }
 
+  const handleBindStaticLease = async (payload: {
+    mac: string
+    ip: string
+    name?: string
+    currentIp?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await bindStaticDhcpLease(settingsRef.current, {
+      mac: payload.mac,
+      ip: payload.ip,
+      name: payload.name,
+    })
+    if (res.ok) {
+      const label = payload.name || payload.mac
+      if (payload.currentIp && payload.currentIp !== payload.ip) {
+        showToast(
+          `Bound ${label} to ${payload.ip}. Device will pick up the new IP on its next DHCP renewal or reconnect.`
+        )
+      } else {
+        showToast(`Static DHCP lease ${res.updated ? 'updated' : 'bound'}: ${label} -> ${payload.ip}.`)
+      }
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to bind static DHCP lease.' }
+  }
+
+  const handleUnbindStaticLease = async (payload: {
+    mac?: string
+    sectionId?: string
+    label?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await unbindStaticDhcpLease(settingsRef.current, {
+      mac: payload.mac,
+      sectionId: payload.sectionId,
+    })
+    if (res.ok) {
+      showToast(`Removed static DHCP lease for ${payload.label || payload.mac || 'device'}.`)
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to remove static DHCP lease.' }
+  }
+
+  const handleSetDhcpAclMode = async (payload: {
+    mode: DhcpAclMode
+    autoWhitelistAdmin?: boolean
+    force?: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setDhcpAclMode(settingsRef.current, payload)
+    if (res.ok) {
+      const label =
+        payload.mode === 'whitelist'
+          ? 'DHCP Whitelist mode enabled (only pinned/whitelisted MACs receive IPs).'
+          : payload.mode === 'blacklist'
+          ? 'DHCP Blacklist mode enabled (blacklisted MACs are denied DHCP leases).'
+          : 'DHCP MAC filtering disabled (open dynamic DHCP restored).'
+      showToast(
+        res.autoWhitelistedAdmin
+          ? `${label} Current admin device was auto-whitelisted.`
+          : label
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to change DHCP access control mode.' }
+  }
+
+  const handleAddDhcpBlacklist = async (payload: {
+    mac: string
+    name?: string
+    note?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await addDhcpBlacklist(settingsRef.current, payload)
+    if (res.ok) {
+      const target = payload.name || payload.mac
+      showToast(
+        res.replacedStaticLease
+          ? `Moved ${target} from static lease to DHCP Blacklist. Denied on next DHCP renewal.`
+          : `Added ${target} to DHCP Blacklist. Device will be denied on its next DHCP renewal or reconnect.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to blacklist MAC address.' }
+  }
+
+  const handleRemoveDhcpBlacklist = async (payload: {
+    mac: string
+    label?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await removeDhcpBlacklist(settingsRef.current, { mac: payload.mac })
+    if (res.ok) {
+      showToast(`Removed ${payload.label || payload.mac} from DHCP Blacklist.`)
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to remove MAC from blacklist.' }
+  }
+
+  const handleWhitelistAllClients = async (
+    payload: { includeIdle?: boolean } = {}
+  ): Promise<{ ok: boolean; added?: number; error?: string }> => {
+    const res = await whitelistAllDhcpClients(settingsRef.current, payload)
+    if (res.ok) {
+      const added = res.added ?? 0
+      showToast(
+        added > 0
+          ? `Whitelisted ${added} connected device(s) as static DHCP leases.`
+          : 'All eligible connected devices are already whitelisted.'
+      )
+      await pollNow(false)
+      return { ok: true, added }
+    }
+    return { ok: false, error: res.error || 'Failed to whitelist connected clients.' }
+  }
+
+  const handleSaveDeviceMeta = async (payload: SaveDeviceMetaPayload): Promise<boolean> => {
+    const res = await saveClientDeviceMeta(settingsRef.current, payload)
+    if (!res.ok) {
+      showToast(res.error || 'Failed to save device alias.')
+      return false
+    }
+    const cleanAlias = payload.clear ? undefined : payload.alias?.trim() || undefined
+    const cleanIcon = payload.clear ? undefined : payload.icon || undefined
+    const cleanNotes = payload.clear ? undefined : payload.notes?.trim() || undefined
+    const targetMac = payload.mac.toUpperCase()
+    setSnapshot((prev) => ({
+      ...prev,
+      clients: prev.clients.map((c) =>
+        c.mac.toUpperCase() === targetMac
+          ? { ...c, alias: cleanAlias, icon: cleanIcon, notes: cleanNotes }
+          : c
+      ),
+    }))
+    showToast(
+      cleanAlias
+        ? `Saved device alias "${cleanAlias}".`
+        : payload.clear || (!cleanAlias && !cleanIcon && !cleanNotes)
+          ? `Reset device metadata for ${payload.mac}.`
+          : `Updated device icon & notes for ${payload.mac}.`
+    )
+    void pollNow(false)
+    return true
+  }
+
+  const handleToggleSwitchPort = async (payload: {
+    portId: number
+    enabled: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setSwitchPortState(settingsRef.current, payload)
+    if (res.ok) {
+      showToast(
+        `Port ${payload.portId} turned ${payload.enabled ? 'ON' : 'OFF'}${
+          res.method && res.method !== 'none' ? ` (${res.method})` : ''
+        }.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    showToast(res.error || `Failed to toggle Port ${payload.portId}.`)
+    return { ok: false, error: res.error }
+  }
+
+  const handleToggleInterface = async (payload: {
+    id: string
+    enabled: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setNetworkInterfaceState(settingsRef.current, payload)
+    if (res.ok) {
+      showToast(
+        `Interface ${payload.id.toUpperCase()} ${payload.enabled ? 'started (ifup)' : 'stopped (ifdown)'}.`
+      )
+      setTimeout(() => void pollNow(false), 1200)
+      return { ok: true }
+    }
+    showToast(res.error || `Failed to toggle interface ${payload.id.toUpperCase()}.`)
+    return { ok: false, error: res.error }
+  }
+
   const onlineServerCount = snapshot.servers.filter((s) => s.status !== 'offline').length
   const onlineCameraCount = snapshot.cameras.filter((c) => c.status === 'online').length
+  const effectiveRouterUrl = (() => {
+    const configured = settings.routerUrl.replace(/\/+$/, '')
+    const liveIp = snapshot.system.routerIp?.trim()
+    if (
+      snapshot.source === 'live' &&
+      liveIp &&
+      liveIp !== '192.168.1.1' &&
+      configured.includes('192.168.1.1')
+    ) {
+      return configured.replace('192.168.1.1', liveIp)
+    }
+    return configured
+  })()
+  const effectiveQuickApps = (() => {
+    const cleanOrigin = effectiveRouterUrl.replace(/\/+$/, '')
+    const hostOnly = cleanOrigin.replace(/:\d+$/, '')
+    if (cleanOrigin.includes('192.168.1.1')) return settings.quickApps
+    return settings.quickApps.map((app) => {
+      if (app.id === 'ruijie' && app.url === 'http://192.168.1.1/') {
+        return { ...app, url: `${hostOnly}/` }
+      }
+      if (app.url.startsWith('http://192.168.1.1:8088')) {
+        return { ...app, url: app.url.replace('http://192.168.1.1:8088', cleanOrigin) }
+      }
+      return app
+    })
+  })()
 
   if (authState === 'checking') {
     return (
@@ -505,7 +722,7 @@ export const App: React.FC = () => {
         onCloseMobile={() => setMobileOpen(false)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleSidebarCollapse}
-        routerUrl={settings.routerUrl}
+        routerUrl={effectiveRouterUrl}
         username={authUser}
         onLogout={() => void handleLogout()}
       />
@@ -531,7 +748,7 @@ export const App: React.FC = () => {
             routerModel={snapshot.system.model}
             routerIp={snapshot.system.routerIp}
             snapshot={snapshot}
-            quickApps={settings.quickApps}
+            quickApps={effectiveQuickApps}
             onSelectSection={setSection}
             onInspectServer={(srv) => {
               setSelectedServer(srv)
@@ -549,7 +766,7 @@ export const App: React.FC = () => {
             <OverviewView
               snapshot={snapshot}
               history={history}
-              quickApps={settings.quickApps}
+              quickApps={effectiveQuickApps}
               hidePublicIp={settings.hidePublicIp}
               onToggleHideIp={() =>
                 handleUpdateSettings({ ...settings, hidePublicIp: !settings.hidePublicIp })
@@ -638,13 +855,22 @@ export const App: React.FC = () => {
                 onTrustDevice={handleTrustDevice}
                 onUntrustDevice={handleUntrustDevice}
                 onTrustAllDevices={handleTrustAllDevices}
+                onBindStaticLease={handleBindStaticLease}
+                onUnbindStaticLease={handleUnbindStaticLease}
+                onSetDhcpAclMode={handleSetDhcpAclMode}
+                onAddDhcpBlacklist={handleAddDhcpBlacklist}
+                onRemoveDhcpBlacklist={handleRemoveDhcpBlacklist}
+                onWhitelistAllClients={handleWhitelistAllClients}
+                onSaveDeviceMeta={handleSaveDeviceMeta}
+                onToggleSwitchPort={handleToggleSwitchPort}
+                onToggleInterface={handleToggleInterface}
               />
             )}
 
             {section === 'system' && (
               <SystemView
                 snapshot={snapshot}
-                routerUrl={settings.routerUrl}
+                routerUrl={effectiveRouterUrl}
                 searchQuery={searchQuery}
                 onReconnectWan={handleReconnectWan}
                 onRebootRouter={handleRebootRouter}
