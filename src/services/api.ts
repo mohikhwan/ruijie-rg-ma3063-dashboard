@@ -3,6 +3,7 @@ import type {
   ArmMiniServer,
   DashboardSettings,
   DashboardSnapshot,
+  DhcpAclMode,
   IpCamera,
 } from '../types/dashboard'
 import {
@@ -276,6 +277,23 @@ export async function fetchDashboardSnapshot(
       switchPorts: Array.isArray(data.switchPorts) ? data.switchPorts : [],
       clients: Array.isArray(data.clients) ? data.clients : [],
       staticLeases: Array.isArray(data.staticLeases) ? data.staticLeases : [],
+      dhcpAccessControl: data.dhcpAccessControl
+        ? {
+            mode: data.dhcpAccessControl.mode || 'disabled',
+            dynamicDhcp:
+              typeof data.dhcpAccessControl.dynamicDhcp === 'boolean'
+                ? data.dhcpAccessControl.dynamicDhcp
+                : data.dhcpAccessControl.mode !== 'whitelist',
+            lanDhcpSection: data.dhcpAccessControl.lanDhcpSection || 'lan',
+            whitelistCount: Number(data.dhcpAccessControl.whitelistCount || 0),
+            blacklistCount: Number(data.dhcpAccessControl.blacklistCount || 0),
+            blacklist: Array.isArray(data.dhcpAccessControl.blacklist)
+              ? data.dhcpAccessControl.blacklist
+              : [],
+            adminIp: data.dhcpAccessControl.adminIp ?? null,
+            adminMac: data.dhcpAccessControl.adminMac ?? null,
+          }
+        : fallback.dhcpAccessControl,
       processes: Array.isArray(data.processes) ? data.processes : [],
       logs: Array.isArray(data.logs) ? data.logs : [],
       servers: Array.isArray(data.servers)
@@ -597,6 +615,157 @@ export async function unbindStaticDhcpLease(
       return { ok: true }
     }
     return { ok: false, error: data.error || `Failed to remove static lease (HTTP ${res.status})` }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function setDhcpAclMode(
+  settings: DashboardSettings,
+  payload: { mode: DhcpAclMode; autoWhitelistAdmin?: boolean; force?: boolean }
+): Promise<{ ok: boolean; mode?: DhcpAclMode; autoWhitelistedAdmin?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_dhcp_acl_mode`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      7000
+    )
+    const data = (await res.json()) as {
+      ok?: boolean
+      mode?: DhcpAclMode
+      autoWhitelistedAdmin?: boolean
+      error?: string
+    }
+    if (res.ok && data.ok) {
+      return {
+        ok: true,
+        mode: data.mode,
+        autoWhitelistedAdmin: Boolean(data.autoWhitelistedAdmin),
+      }
+    }
+    return {
+      ok: false,
+      error: data.error || `Failed to update DHCP access control mode (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function addDhcpBlacklist(
+  settings: DashboardSettings,
+  payload: { mac: string; name?: string; note?: string }
+): Promise<{ ok: boolean; mode?: DhcpAclMode; replacedStaticLease?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=add_dhcp_blacklist`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      6000
+    )
+    const data = (await res.json()) as {
+      ok?: boolean
+      mode?: DhcpAclMode
+      replacedStaticLease?: boolean
+      error?: string
+    }
+    if (res.ok && data.ok) {
+      return {
+        ok: true,
+        mode: data.mode,
+        replacedStaticLease: Boolean(data.replacedStaticLease),
+      }
+    }
+    return {
+      ok: false,
+      error: data.error || `Failed to blacklist MAC address (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function removeDhcpBlacklist(
+  settings: DashboardSettings,
+  payload: { mac: string }
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=remove_dhcp_blacklist`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      6000
+    )
+    const data = (await res.json()) as { ok?: boolean; error?: string }
+    if (res.ok && data.ok) {
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      error: data.error || `Failed to remove MAC from blacklist (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function whitelistAllDhcpClients(
+  settings: DashboardSettings,
+  payload: { includeIdle?: boolean } = {}
+): Promise<{ ok: boolean; added?: number; skipped?: number; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=whitelist_all_clients`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      8000
+    )
+    const data = (await res.json()) as {
+      ok?: boolean
+      added?: number
+      skipped?: number
+      error?: string
+    }
+    if (res.ok && data.ok) {
+      return {
+        ok: true,
+        added: Number(data.added || 0),
+        skipped: Number(data.skipped || 0),
+      }
+    }
+    return {
+      ok: false,
+      error: data.error || `Failed to whitelist clients (HTTP ${res.status})`,
+    }
   } catch (err) {
     return {
       ok: false,

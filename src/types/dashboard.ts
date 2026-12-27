@@ -124,6 +124,28 @@ export interface StaticDhcpLease {
   name?: string
 }
 
+export type DhcpAclMode = 'disabled' | 'blacklist' | 'whitelist'
+
+export interface DhcpBlacklistEntry {
+  sectionId?: string
+  mac: string
+  name?: string
+  note?: string
+  addedAt?: string
+  enforced?: boolean
+}
+
+export interface DhcpAccessControl {
+  mode: DhcpAclMode
+  dynamicDhcp: boolean
+  lanDhcpSection: string
+  whitelistCount: number
+  blacklistCount: number
+  blacklist: DhcpBlacklistEntry[]
+  adminIp?: string | null
+  adminMac?: string | null
+}
+
 export interface DhcpClient {
   hostname: string
   ip: string
@@ -135,6 +157,8 @@ export interface DhcpClient {
   staticLease?: boolean
   staticLeaseIp?: string
   staticLeaseName?: string
+  dhcpBlacklisted?: boolean
+  isCurrentAdmin?: boolean
   connectionType?: 'wifi' | 'lan'
   band?: string
   ssid?: string
@@ -263,6 +287,7 @@ export interface DashboardSnapshot {
   switchPorts?: SwitchPortInfo[]
   clients: DhcpClient[]
   staticLeases?: StaticDhcpLease[]
+  dhcpAccessControl?: DhcpAccessControl
   processes: ProcessItem[]
   logs: SystemLogEntry[]
   conntrack: {

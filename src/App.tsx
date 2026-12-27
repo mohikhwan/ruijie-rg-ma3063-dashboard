@@ -3,6 +3,7 @@ import type {
   ArmMiniServer,
   DashboardSettings,
   DashboardSnapshot,
+  DhcpAclMode,
   DhcpClient,
   IpCamera,
   NavSection,
@@ -10,6 +11,7 @@ import type {
   ThemeMode,
 } from './types/dashboard'
 import {
+  addDhcpBlacklist,
   bindStaticDhcpLease,
   checkAuthStatus,
   exportDashboardBackup,
@@ -27,11 +29,14 @@ import {
   rebootRouterDevice,
   reconnectRouterWan,
   releaseRouterRam,
+  removeDhcpBlacklist,
   saveSettings,
+  setDhcpAclMode,
   trustAllClientDevices,
   trustClientDevice,
   unbindStaticDhcpLease,
   untrustClientDevice,
+  whitelistAllDhcpClients,
 } from './services/api'
 import { generateFallbackSnapshot } from './services/mockData'
 import { LoginView } from './components/LoginView'
@@ -507,6 +512,79 @@ export const App: React.FC = () => {
     return { ok: false, error: res.error || 'Failed to remove static DHCP lease.' }
   }
 
+  const handleSetDhcpAclMode = async (payload: {
+    mode: DhcpAclMode
+    autoWhitelistAdmin?: boolean
+    force?: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setDhcpAclMode(settingsRef.current, payload)
+    if (res.ok) {
+      const label =
+        payload.mode === 'whitelist'
+          ? 'DHCP Whitelist mode enabled (only pinned/whitelisted MACs receive IPs).'
+          : payload.mode === 'blacklist'
+          ? 'DHCP Blacklist mode enabled (blacklisted MACs are denied DHCP leases).'
+          : 'DHCP MAC filtering disabled (open dynamic DHCP restored).'
+      showToast(
+        res.autoWhitelistedAdmin
+          ? `${label} Current admin device was auto-whitelisted.`
+          : label
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to change DHCP access control mode.' }
+  }
+
+  const handleAddDhcpBlacklist = async (payload: {
+    mac: string
+    name?: string
+    note?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await addDhcpBlacklist(settingsRef.current, payload)
+    if (res.ok) {
+      const target = payload.name || payload.mac
+      showToast(
+        res.replacedStaticLease
+          ? `Moved ${target} from static lease to DHCP Blacklist. Denied on next DHCP renewal.`
+          : `Added ${target} to DHCP Blacklist. Device will be denied on its next DHCP renewal or reconnect.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to blacklist MAC address.' }
+  }
+
+  const handleRemoveDhcpBlacklist = async (payload: {
+    mac: string
+    label?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await removeDhcpBlacklist(settingsRef.current, { mac: payload.mac })
+    if (res.ok) {
+      showToast(`Removed ${payload.label || payload.mac} from DHCP Blacklist.`)
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to remove MAC from blacklist.' }
+  }
+
+  const handleWhitelistAllClients = async (
+    payload: { includeIdle?: boolean } = {}
+  ): Promise<{ ok: boolean; added?: number; error?: string }> => {
+    const res = await whitelistAllDhcpClients(settingsRef.current, payload)
+    if (res.ok) {
+      const added = res.added ?? 0
+      showToast(
+        added > 0
+          ? `Whitelisted ${added} connected device(s) as static DHCP leases.`
+          : 'All eligible connected devices are already whitelisted.'
+      )
+      await pollNow(false)
+      return { ok: true, added }
+    }
+    return { ok: false, error: res.error || 'Failed to whitelist connected clients.' }
+  }
+
   const onlineServerCount = snapshot.servers.filter((s) => s.status !== 'offline').length
   const onlineCameraCount = snapshot.cameras.filter((c) => c.status === 'online').length
 
@@ -685,6 +763,10 @@ export const App: React.FC = () => {
                 onTrustAllDevices={handleTrustAllDevices}
                 onBindStaticLease={handleBindStaticLease}
                 onUnbindStaticLease={handleUnbindStaticLease}
+                onSetDhcpAclMode={handleSetDhcpAclMode}
+                onAddDhcpBlacklist={handleAddDhcpBlacklist}
+                onRemoveDhcpBlacklist={handleRemoveDhcpBlacklist}
+                onWhitelistAllClients={handleWhitelistAllClients}
               />
             )}
 

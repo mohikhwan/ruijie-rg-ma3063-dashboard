@@ -12,6 +12,7 @@ local SERVERS_FILE = "/etc/dashboard/servers.json"
 local CAMERAS_FILE = "/etc/dashboard/cameras.json"
 local ALERTS_FILE = "/etc/dashboard/alerts.json"
 local KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json"
+local DHCP_ACL_FILE = "/etc/dashboard/dhcp-acl.json"
 local ALERT_MONITOR_BIN = "/usr/sbin/dashboard-alert-monitor"
 local CRONTAB_FILE = "/etc/crontabs/root"
 local ISP_CACHE_FILE = "/tmp/dashboard-isp.json"
@@ -75,7 +76,7 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "staticLeases", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
+local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -788,7 +789,23 @@ local function unquote_uci_value(val)
 	return val
 end
 
-local function read_static_leases()
+local function get_lan_dhcp_section()
+	local raw = run_cmd("uci -q show dhcp 2>/dev/null")
+	local first_dhcp = nil
+	for line in raw:gmatch("[^\r\n]+") do
+		local sec = line:match("^dhcp%.([^%.=]+)=dhcp$")
+		if sec and not first_dhcp then
+			first_dhcp = sec
+		end
+		local s, iface = line:match("^dhcp%.([^%.=]+)%.interface=(.*)$")
+		if s and unquote_uci_value(iface) == "lan" then
+			return s
+		end
+	end
+	return first_dhcp or "lan"
+end
+
+local function read_dhcp_hosts()
 	local raw = run_cmd("uci -q show dhcp 2>/dev/null")
 	local hosts = {}
 	local order = {}
@@ -796,7 +813,7 @@ local function read_static_leases()
 		local sec = line:match("^dhcp%.([^%.=]+)=host$")
 		if sec then
 			if not hosts[sec] then
-				hosts[sec] = { sectionId = sec, mac = "", ip = "", name = "" }
+				hosts[sec] = { sectionId = sec, mac = "", ip = "", name = "", ignore = false }
 				order[#order + 1] = sec
 			end
 		else
@@ -810,27 +827,313 @@ local function read_static_leases()
 					hosts[s].ip = unquote_uci_value(val)
 				elseif field == "name" then
 					hosts[s].name = unquote_uci_value(val)
+				elseif field == "ignore" then
+					local unq = string.lower(unquote_uci_value(val))
+					hosts[s].ignore = (unq == "1" or unq == "true" or unq == "yes")
 				end
 			end
 		end
 	end
 
-	local leases = {}
-	local by_mac = {}
+	local static_leases = {}
+	local static_by_mac = {}
+	local ignored_hosts = {}
+	local ignored_by_mac = {}
+	local all_by_mac = {}
 	for _, sec in ipairs(order) do
 		local h = hosts[sec]
-		if h and h.mac ~= "" and h.ip ~= "" then
-			local entry = {
-				sectionId = h.sectionId,
-				mac = h.mac,
-				ip = h.ip,
-				name = h.name ~= "" and h.name or nil,
-			}
-			leases[#leases + 1] = entry
-			by_mac[normalize_mac_key(h.mac)] = entry
+		if h and h.mac ~= "" then
+			local key = normalize_mac_key(h.mac)
+			if h.ignore then
+				local entry = {
+					sectionId = h.sectionId,
+					mac = h.mac,
+					name = h.name ~= "" and h.name or nil,
+					ignore = true,
+				}
+				ignored_hosts[#ignored_hosts + 1] = entry
+				ignored_by_mac[key] = entry
+				if not all_by_mac[key] then all_by_mac[key] = entry end
+			elseif h.ip ~= "" then
+				local entry = {
+					sectionId = h.sectionId,
+					mac = h.mac,
+					ip = h.ip,
+					name = h.name ~= "" and h.name or nil,
+					ignore = false,
+				}
+				static_leases[#static_leases + 1] = entry
+				static_by_mac[key] = entry
+				all_by_mac[key] = entry
+			end
 		end
 	end
+	return static_leases, static_by_mac, ignored_hosts, ignored_by_mac, all_by_mac
+end
+
+local function read_static_leases()
+	local leases, by_mac = read_dhcp_hosts()
 	return leases, by_mac
+end
+
+local function get_remote_ipv4()
+	local remote = trim(os.getenv("REMOTE_ADDR") or "")
+	remote = remote:gsub("^::ffff:", "")
+	if ipv4_to_num(remote) then
+		return remote
+	end
+	return nil
+end
+
+local function resolve_mac_for_ip(ip, clients, static_leases)
+	if not ip or ip == "" then return nil end
+	if type(clients) == "table" then
+		for _, c in ipairs(clients) do
+			if c.ip == ip and c.mac and c.mac ~= "" then
+				return format_mac_colon(c.mac)
+			end
+		end
+	end
+	local leases_raw = read_file("/tmp/dhcp.leases") or ""
+	for line in leases_raw:gmatch("[^\r\n]+") do
+		local _, mac, lip = line:match("^(%d+)%s+(%S+)%s+(%S+)")
+		if lip == ip and mac and is_valid_mac(mac) then
+			return format_mac_colon(mac)
+		end
+	end
+	local laninfos = read_json("/etc/.laninfos.json")
+	if type(laninfos) == "table" then
+		for _, item in ipairs(laninfos) do
+			if type(item) == "table" and item.ip == ip and item.mac and is_valid_mac(item.mac) then
+				return format_mac_colon(item.mac)
+			end
+		end
+	end
+	local arp_raw = read_file("/proc/net/arp") or ""
+	for line in arp_raw:gmatch("[^\r\n]+") do
+		local aip, _, _, amac = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if aip == ip and amac and is_valid_mac(amac) and amac ~= "00:00:00:00:00:00" then
+			return format_mac_colon(amac)
+		end
+	end
+	if type(static_leases) == "table" then
+		for _, l in ipairs(static_leases) do
+			if l.ip == ip and l.mac and l.mac ~= "" then
+				return format_mac_colon(l.mac)
+			end
+		end
+	end
+	return nil
+end
+
+local function sanitize_acl_note(raw_note)
+	if type(raw_note) ~= "string" then return "" end
+	local s = trim(raw_note:gsub("[%c]", " "))
+	if #s > 120 then s = s:sub(1, 120) end
+	return s
+end
+
+local function load_dhcp_acl_file()
+	local data = read_json(DHCP_ACL_FILE)
+	if type(data) ~= "table" then return nil end
+	local list = {}
+	if type(data.blacklist) == "table" then
+		for _, item in ipairs(data.blacklist) do
+			if type(item) == "table" and item.mac and is_valid_mac(item.mac) then
+				list[#list + 1] = {
+					mac = format_mac_colon(item.mac),
+					name = item.name and sanitize_lease_name(item.name) or nil,
+					note = item.note and sanitize_acl_note(item.note) or nil,
+					addedAt = type(item.addedAt) == "string" and item.addedAt or nil,
+				}
+			end
+		end
+	end
+	local mode = data.mode
+	if mode ~= "disabled" and mode ~= "blacklist" and mode ~= "whitelist" then
+		mode = nil
+	end
+	return { mode = mode, blacklist = list }
+end
+
+local function save_dhcp_acl_file(mode, blacklist)
+	os.execute("mkdir -p /etc/dashboard")
+	local clean_list = {}
+	for _, item in ipairs(blacklist or {}) do
+		if type(item) == "table" and item.mac and is_valid_mac(item.mac) then
+			clean_list[#clean_list + 1] = {
+				mac = format_mac_colon(item.mac),
+				name = (item.name and item.name ~= "") and sanitize_lease_name(item.name) or nil,
+				note = (item.note and item.note ~= "") and sanitize_acl_note(item.note) or nil,
+				addedAt = item.addedAt,
+			}
+		end
+	end
+	write_file(DHCP_ACL_FILE, fix_empty_arrays(cjson.encode({
+		mode = mode,
+		blacklist = clean_list,
+	})))
+end
+
+local function remove_mac_from_blacklist_file(mac_key)
+	local stored = load_dhcp_acl_file()
+	if not stored then return end
+	local kept = {}
+	local removed = false
+	for _, item in ipairs(stored.blacklist or {}) do
+		if normalize_mac_key(item.mac) == mac_key then
+			removed = true
+		else
+			kept[#kept + 1] = item
+		end
+	end
+	if removed then
+		save_dhcp_acl_file(stored.mode or "blacklist", kept)
+	end
+end
+
+local function read_dhcp_access_control(clients, static_leases, ignored_hosts)
+	if not static_leases or not ignored_hosts then
+		local sl, _, ig = read_dhcp_hosts()
+		static_leases = static_leases or sl
+		ignored_hosts = ignored_hosts or ig
+	end
+	local lan_sec = get_lan_dhcp_section()
+	local dyn_val = trim(run_cmd("uci -q get " .. shell_quote("dhcp." .. lan_sec .. ".dynamicdhcp") .. " 2>/dev/null"))
+	local dynamic_disabled = (dyn_val == "0")
+
+	local stored = load_dhcp_acl_file()
+	local merged = {}
+	local by_mac = {}
+
+	if stored and type(stored.blacklist) == "table" then
+		for _, item in ipairs(stored.blacklist) do
+			local key = normalize_mac_key(item.mac)
+			if key ~= "" and not by_mac[key] then
+				local entry = {
+					mac = item.mac,
+					name = (item.name and item.name ~= "") and item.name or nil,
+					note = (item.note and item.note ~= "") and item.note or nil,
+					addedAt = item.addedAt,
+					enforced = false,
+				}
+				merged[#merged + 1] = entry
+				by_mac[key] = entry
+			end
+		end
+	end
+
+	for _, ig in ipairs(ignored_hosts or {}) do
+		local key = normalize_mac_key(ig.mac)
+		if key ~= "" then
+			if by_mac[key] then
+				by_mac[key].sectionId = ig.sectionId
+				by_mac[key].enforced = true
+				if not by_mac[key].name and ig.name then
+					by_mac[key].name = ig.name
+				end
+			else
+				local entry = {
+					sectionId = ig.sectionId,
+					mac = ig.mac,
+					name = ig.name,
+					enforced = true,
+				}
+				merged[#merged + 1] = entry
+				by_mac[key] = entry
+			end
+		end
+	end
+
+	local mode = "disabled"
+	if dynamic_disabled then
+		mode = "whitelist"
+	elseif stored and stored.mode == "disabled" and #ignored_hosts == 0 then
+		mode = "disabled"
+	elseif #ignored_hosts > 0 or (stored and stored.mode == "blacklist") then
+		mode = "blacklist"
+	end
+
+	local admin_ip = get_remote_ipv4()
+	local admin_mac = resolve_mac_for_ip(admin_ip, clients, static_leases)
+
+	return {
+		mode = mode,
+		dynamicDhcp = not dynamic_disabled,
+		lanDhcpSection = lan_sec,
+		whitelistCount = #static_leases,
+		blacklistCount = #merged,
+		blacklist = merged,
+		adminIp = admin_ip,
+		adminMac = admin_mac,
+	}, by_mac
+end
+
+local function sync_dhcp_acl_to_uci(mode, blacklist, skip_reload)
+	if mode ~= "disabled" and mode ~= "blacklist" and mode ~= "whitelist" then
+		return false, "Invalid DHCP access control mode"
+	end
+	local lan_sec = get_lan_dhcp_section()
+	if not lan_sec:match("^[%w_@%[%]%-]+$") then
+		return false, "Invalid LAN DHCP section"
+	end
+
+	local dyn_val = (mode == "whitelist") and "0" or "1"
+	os.execute("uci set " .. shell_quote("dhcp." .. lan_sec .. ".dynamicdhcp=" .. dyn_val) .. " >/dev/null 2>&1")
+
+	local _, _, ignored_hosts, _, all_by_mac = read_dhcp_hosts()
+
+	if mode == "disabled" then
+		for _, ig in ipairs(ignored_hosts) do
+			if ig.sectionId and ig.sectionId:match("^[%w_@%[%]%-]+$") then
+				os.execute("uci delete " .. shell_quote("dhcp." .. ig.sectionId) .. " >/dev/null 2>&1")
+			end
+		end
+	else
+		local wanted = {}
+		for _, item in ipairs(blacklist or {}) do
+			if type(item) == "table" and item.mac and is_valid_mac(item.mac) then
+				wanted[normalize_mac_key(item.mac)] = item
+			end
+		end
+		for _, ig in ipairs(ignored_hosts) do
+			local key = normalize_mac_key(ig.mac)
+			if not wanted[key] and ig.sectionId and ig.sectionId:match("^[%w_@%[%]%-]+$") then
+				os.execute("uci delete " .. shell_quote("dhcp." .. ig.sectionId) .. " >/dev/null 2>&1")
+			end
+		end
+		for key, item in pairs(wanted) do
+			local mac = format_mac_colon(item.mac)
+			local name = sanitize_lease_name(item.name or "")
+			local existing = all_by_mac[key]
+			local sec = nil
+			if existing and existing.sectionId and existing.sectionId:match("^[%w_@%[%]%-]+$") then
+				sec = existing.sectionId
+			else
+				local added = trim(run_cmd("uci add dhcp host 2>/dev/null"))
+				if added:match("^[%w_@%[%]%-]+$") then
+					sec = added
+				end
+			end
+			if sec then
+				os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".mac=" .. mac) .. " >/dev/null 2>&1")
+				os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".ignore=1") .. " >/dev/null 2>&1")
+				os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".ip") .. " >/dev/null 2>&1")
+				if name ~= "" then
+					os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".name=" .. name) .. " >/dev/null 2>&1")
+				else
+					os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".name") .. " >/dev/null 2>&1")
+				end
+			end
+		end
+	end
+
+	save_dhcp_acl_file(mode, blacklist)
+
+	if not skip_reload then
+		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
+	end
+	return true, nil
 end
 
 local function upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
@@ -844,7 +1147,7 @@ local function upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
 		return false, ip_err, 400
 	end
 	local name = sanitize_lease_name(name_raw or "")
-	local leases, by_mac = read_static_leases()
+	local leases, static_by_mac, _, _, all_by_mac = read_dhcp_hosts()
 	local target_key = normalize_mac_key(mac)
 
 	for _, existing in ipairs(leases) do
@@ -853,12 +1156,11 @@ local function upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
 		end
 	end
 
-	local existing = by_mac[target_key]
+	local existing = all_by_mac[target_key]
 	local sec = nil
-	local updated = false
+	local updated = (static_by_mac[target_key] ~= nil)
 	if existing and existing.sectionId and existing.sectionId:match("^[%w_@%[%]%-]+$") then
 		sec = existing.sectionId
-		updated = true
 	else
 		local added = trim(run_cmd("uci add dhcp host 2>/dev/null"))
 		if not added:match("^[%w_@%[%]%-]+$") then
@@ -869,14 +1171,17 @@ local function upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
 
 	os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".mac=" .. mac) .. " >/dev/null 2>&1")
 	os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".ip=" .. ip) .. " >/dev/null 2>&1")
+	os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".ignore") .. " >/dev/null 2>&1")
 	if name ~= "" then
 		os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".name=" .. name) .. " >/dev/null 2>&1")
 	else
 		os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".name") .. " >/dev/null 2>&1")
 	end
 
+	remove_mac_from_blacklist_file(target_key)
+
 	if not skip_reload then
-		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq reload >/dev/null 2>&1 && sync")
+		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
 	end
 	return true, {
 		sectionId = sec,
@@ -1402,7 +1707,8 @@ if action == "export_backup" then
 	local cameras = read_json(CAMERAS_FILE) or {}
 	local alerts = read_json(ALERTS_FILE)
 	local known_devices = read_json(KNOWN_DEVICES_FILE)
-	local static_leases = read_static_leases()
+	local static_leases, _, ignored_hosts = read_dhcp_hosts()
+	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
 	send_json({
 		version = 1,
 		router = "Ruijie RG-MA3063",
@@ -1412,6 +1718,10 @@ if action == "export_backup" then
 		alerts = alerts,
 		knownDevices = known_devices,
 		staticLeases = static_leases,
+		dhcpAcl = {
+			mode = dhcp_acl.mode,
+			blacklist = dhcp_acl.blacklist,
+		},
 	})
 	os.exit(0)
 end
@@ -1426,6 +1736,7 @@ if action == "import_backup" then
 	end
 	os.execute("mkdir -p /etc/dashboard")
 	local restored = {}
+	local dhcp_changed = false
 	if type(parsed.servers) == "table" then
 		write_file(SERVERS_FILE, fix_empty_arrays(cjson.encode(parsed.servers)))
 		restored[#restored + 1] = "servers"
@@ -1451,9 +1762,35 @@ if action == "import_backup" then
 			end
 		end
 		if any_lease then
-			os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq reload >/dev/null 2>&1")
+			dhcp_changed = true
 			restored[#restored + 1] = "staticLeases"
 		end
+	end
+	if type(parsed.dhcpAcl) == "table" then
+		local acl_mode = parsed.dhcpAcl.mode
+		if acl_mode == "disabled" or acl_mode == "blacklist" or acl_mode == "whitelist" then
+			local bl = {}
+			if type(parsed.dhcpAcl.blacklist) == "table" then
+				for _, item in ipairs(parsed.dhcpAcl.blacklist) do
+					if type(item) == "table" and item.mac and is_valid_mac(item.mac) then
+						bl[#bl + 1] = {
+							mac = format_mac_colon(item.mac),
+							name = item.name and sanitize_lease_name(item.name) or nil,
+							note = item.note and sanitize_acl_note(item.note) or nil,
+							addedAt = type(item.addedAt) == "string" and item.addedAt or nil,
+						}
+					end
+				end
+			end
+			local a_ok = sync_dhcp_acl_to_uci(acl_mode, bl, true)
+			if a_ok then
+				dhcp_changed = true
+				restored[#restored + 1] = "dhcpAcl"
+			end
+		end
+	end
+	if dhcp_changed then
+		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1")
 	end
 	os.remove(PROBE_CACHE_FILE)
 	os.execute("sync")
@@ -1487,7 +1824,7 @@ if action == "unbind_static_lease" then
 		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
 		os.exit(0)
 	end
-	local leases, by_mac = read_static_leases()
+	local leases, by_mac, ignored_hosts = read_dhcp_hosts()
 	local target = nil
 	if payload.mac and is_valid_mac(payload.mac) then
 		target = by_mac[normalize_mac_key(payload.mac)]
@@ -1503,9 +1840,231 @@ if action == "unbind_static_lease" then
 		send_json({ ok = false, error = "Static lease entry not found" }, "404 Not Found")
 		os.exit(0)
 	end
+	local acl = read_dhcp_access_control(nil, leases, ignored_hosts)
+	if acl.mode == "whitelist" and acl.adminMac and normalize_mac_key(acl.adminMac) == normalize_mac_key(target.mac) then
+		send_json({
+			ok = false,
+			error = "Cannot remove the current admin device from the Whitelist while Whitelist mode is active.",
+		}, "403 Forbidden")
+		os.exit(0)
+	end
 	os.execute("uci delete " .. shell_quote("dhcp." .. target.sectionId) .. " >/dev/null 2>&1")
-	os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq reload >/dev/null 2>&1 && sync")
+	os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
 	send_json({ ok = true, mac = target.mac, sectionId = target.sectionId })
+	os.exit(0)
+end
+
+if action == "set_dhcp_acl_mode" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mode = payload.mode
+	if mode ~= "disabled" and mode ~= "blacklist" and mode ~= "whitelist" then
+		send_json({ ok = false, error = "Mode must be disabled, blacklist, or whitelist" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local static_leases, static_by_mac, ignored_hosts = read_dhcp_hosts()
+	local clients = read_clients(static_by_mac)
+	local acl = read_dhcp_access_control(clients, static_leases, ignored_hosts)
+	local auto_whitelisted = false
+
+	if mode == "whitelist" then
+		local admin_ip = acl.adminIp
+		local admin_mac = acl.adminMac
+		local admin_key = admin_mac and normalize_mac_key(admin_mac) or ""
+
+		if admin_key ~= "" and not static_by_mac[admin_key] then
+			if payload.autoWhitelistAdmin and admin_ip then
+				local admin_name = ""
+				for _, c in ipairs(clients) do
+					if normalize_mac_key(c.mac) == admin_key and c.hostname and c.hostname ~= c.ip then
+						admin_name = c.hostname
+						break
+					end
+				end
+				local w_ok, w_err = upsert_static_lease(admin_mac, admin_ip, admin_name, true)
+				if not w_ok then
+					send_json({ ok = false, error = "Failed to auto-whitelist current admin device: " .. tostring(w_err) }, "400 Bad Request")
+					os.exit(0)
+				end
+				auto_whitelisted = true
+				static_leases, static_by_mac, ignored_hosts = read_dhcp_hosts()
+				acl = read_dhcp_access_control(clients, static_leases, ignored_hosts)
+			elseif not payload.force then
+				send_json({
+					ok = false,
+					error = "Current admin device (" .. tostring(admin_ip or admin_mac) .. ") is not whitelisted yet. Enable auto-whitelist or pin this device first to prevent lockout.",
+				}, "403 Forbidden")
+				os.exit(0)
+			end
+		end
+
+		if #static_leases == 0 and not payload.force then
+			send_json({
+				ok = false,
+				error = "At least one whitelisted (static DHCP) device is required before enabling Whitelist mode.",
+			}, "400 Bad Request")
+			os.exit(0)
+		end
+	end
+
+	local s_ok, s_err = sync_dhcp_acl_to_uci(mode, acl.blacklist, false)
+	if not s_ok then
+		send_json({ ok = false, error = s_err or "Failed to update DHCP access control" }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({
+		ok = true,
+		mode = mode,
+		autoWhitelistedAdmin = auto_whitelisted,
+	})
+	os.exit(0)
+end
+
+if action == "add_dhcp_blacklist" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if not is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local target_key = normalize_mac_key(mac)
+	local static_leases, static_by_mac, ignored_hosts = read_dhcp_hosts()
+	local clients = read_clients(static_by_mac)
+	local acl = read_dhcp_access_control(clients, static_leases, ignored_hosts)
+
+	if acl.adminMac and normalize_mac_key(acl.adminMac) == target_key then
+		send_json({ ok = false, error = "Cannot blacklist the current admin device." }, "403 Forbidden")
+		os.exit(0)
+	end
+
+	local replaced_static = (static_by_mac[target_key] ~= nil)
+	local name = sanitize_lease_name(payload.name or "")
+	local note = sanitize_acl_note(payload.note or "")
+	local now_iso = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
+
+	local next_list = {}
+	local found = false
+	for _, item in ipairs(acl.blacklist or {}) do
+		if normalize_mac_key(item.mac) == target_key then
+			next_list[#next_list + 1] = {
+				mac = mac,
+				name = name ~= "" and name or item.name,
+				note = note ~= "" and note or item.note,
+				addedAt = item.addedAt or now_iso,
+			}
+			found = true
+		else
+			next_list[#next_list + 1] = item
+		end
+	end
+	if not found then
+		next_list[#next_list + 1] = {
+			mac = mac,
+			name = name ~= "" and name or nil,
+			note = note ~= "" and note or nil,
+			addedAt = now_iso,
+		}
+	end
+
+	local next_mode = acl.mode == "disabled" and "blacklist" or acl.mode
+	local s_ok, s_err = sync_dhcp_acl_to_uci(next_mode, next_list, false)
+	if not s_ok then
+		send_json({ ok = false, error = s_err or "Failed to update DHCP blacklist" }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({
+		ok = true,
+		mac = mac,
+		mode = next_mode,
+		replacedStaticLease = replaced_static,
+	})
+	os.exit(0)
+end
+
+if action == "remove_dhcp_blacklist" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if not is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Invalid MAC address format" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local target_key = normalize_mac_key(mac)
+	local static_leases, _, ignored_hosts = read_dhcp_hosts()
+	local acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
+
+	local next_list = {}
+	local removed = false
+	for _, item in ipairs(acl.blacklist or {}) do
+		if normalize_mac_key(item.mac) == target_key then
+			removed = true
+		else
+			next_list[#next_list + 1] = item
+		end
+	end
+	if not removed then
+		send_json({ ok = false, error = "MAC address not found in DHCP blacklist" }, "404 Not Found")
+		os.exit(0)
+	end
+
+	local s_ok, s_err = sync_dhcp_acl_to_uci(acl.mode, next_list, false)
+	if not s_ok then
+		send_json({ ok = false, error = s_err or "Failed to update DHCP blacklist" }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mac = mac, mode = acl.mode })
+	os.exit(0)
+end
+
+if action == "whitelist_all_clients" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then payload = {} end
+	local include_idle = (payload.includeIdle == true)
+
+	local static_leases, static_by_mac, ignored_hosts = read_dhcp_hosts()
+	local clients = read_clients(static_by_mac)
+	local acl, bl_by_mac = read_dhcp_access_control(clients, static_leases, ignored_hosts)
+	local admin_key = acl.adminMac and normalize_mac_key(acl.adminMac) or ""
+
+	local added = 0
+	local skipped = 0
+	for _, c in ipairs(clients) do
+		local key = normalize_mac_key(c.mac)
+		local is_admin = (admin_key ~= "" and key == admin_key)
+		if key ~= "" and not static_by_mac[key] and not bl_by_mac[key] and (include_idle or c.active or is_admin) then
+			local cname = (c.hostname and c.hostname ~= c.ip) and c.hostname or ""
+			local u_ok = upsert_static_lease(c.mac, c.ip, cname, true)
+			if u_ok then
+				added = added + 1
+				static_by_mac[key] = { mac = c.mac, ip = c.ip, name = cname }
+			else
+				skipped = skipped + 1
+			end
+		end
+	end
+
+	if added > 0 then
+		os.execute("uci commit dhcp >/dev/null 2>&1 && /etc/init.d/dnsmasq restart >/dev/null 2>&1 && sync")
+	end
+	send_json({ ok = true, added = added, skipped = skipped })
 	os.exit(0)
 end
 
@@ -1822,7 +2381,15 @@ end
 
 local release = sys_board.release or {}
 
-local static_leases, static_by_mac = read_static_leases()
+local static_leases, static_by_mac, ignored_hosts = read_dhcp_hosts()
+local overview_clients = read_clients(static_by_mac)
+local dhcp_acl, bl_by_mac = read_dhcp_access_control(overview_clients, static_leases, ignored_hosts)
+local admin_key = dhcp_acl.adminMac and normalize_mac_key(dhcp_acl.adminMac) or ""
+for _, c in ipairs(overview_clients) do
+	local key = normalize_mac_key(c.mac)
+	c.dhcpBlacklisted = (bl_by_mac[key] ~= nil)
+	c.isCurrentAdmin = (admin_key ~= "" and key == admin_key) or (dhcp_acl.adminIp ~= nil and c.ip == dhcp_acl.adminIp)
+end
 
 local payload = {
 	source = "live",
@@ -1847,8 +2414,9 @@ local payload = {
 	storage = read_storage(),
 	interfaces = ifaces,
 	switchPorts = read_switch_ports(),
-	clients = read_clients(static_by_mac),
+	clients = overview_clients,
 	staticLeases = static_leases,
+	dhcpAccessControl = dhcp_acl,
 	processes = read_processes(cpu_cores),
 	logs = read_logs(),
 	conntrack = {

@@ -4,24 +4,31 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  Ban,
   Cable,
+  CheckCircle2,
   Clock,
   Globe,
   Laptop,
   Network,
   Pin,
   PinOff,
+  Plus,
   Radio,
   Server,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Trash2,
   Tv,
   Wifi,
   X,
 } from 'lucide-react'
 import type {
   DashboardSnapshot,
+  DhcpAclMode,
+  DhcpBlacklistEntry,
   DhcpClient,
   StaticDhcpLease,
   TelemetryPoint,
@@ -47,6 +54,23 @@ interface NetworkViewProps {
     sectionId?: string
     label?: string
   }) => Promise<{ ok: boolean; error?: string }>
+  onSetDhcpAclMode?: (payload: {
+    mode: DhcpAclMode
+    autoWhitelistAdmin?: boolean
+    force?: boolean
+  }) => Promise<{ ok: boolean; error?: string }>
+  onAddDhcpBlacklist?: (payload: {
+    mac: string
+    name?: string
+    note?: string
+  }) => Promise<{ ok: boolean; error?: string }>
+  onRemoveDhcpBlacklist?: (payload: {
+    mac: string
+    label?: string
+  }) => Promise<{ ok: boolean; error?: string }>
+  onWhitelistAllClients?: (payload?: {
+    includeIdle?: boolean
+  }) => Promise<{ ok: boolean; added?: number; error?: string }>
 }
 
 function clientIcon(hostname: string) {
@@ -57,7 +81,7 @@ function clientIcon(hostname: string) {
   return Laptop
 }
 
-type ClientFilter = 'all' | 'online' | 'static' | 'untrusted' | '5G' | '2.4G' | 'lan'
+type ClientFilter = 'all' | 'online' | 'static' | 'blacklisted' | 'untrusted' | '5G' | '2.4G' | 'lan'
 
 interface PinModalState {
   mac: string
@@ -65,6 +89,7 @@ interface PinModalState {
   name: string
   currentIp?: string
   isUpdate: boolean
+  fromBlacklist?: boolean
 }
 
 interface UnpinModalState {
@@ -72,6 +97,21 @@ interface UnpinModalState {
   sectionId?: string
   ip: string
   label: string
+}
+
+interface BlacklistModalState {
+  mac: string
+  name: string
+  note: string
+  hasStaticLease: boolean
+}
+
+interface ManualAclModalState {
+  tab: 'whitelist' | 'blacklist'
+  mac: string
+  ip: string
+  name: string
+  note: string
 }
 
 function rssiTone(rssi?: number): string {
@@ -90,18 +130,44 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   onTrustAllDevices,
   onBindStaticLease,
   onUnbindStaticLease,
+  onSetDhcpAclMode,
+  onAddDhcpBlacklist,
+  onRemoveDhcpBlacklist,
+  onWhitelistAllClients,
 }) => {
   const [clientFilter, setClientFilter] = useState<ClientFilter>('all')
   const [trustingAll, setTrustingAll] = useState(false)
   const [pinModal, setPinModal] = useState<PinModalState | null>(null)
   const [unpinModal, setUnpinModal] = useState<UnpinModalState | null>(null)
+  const [blacklistModal, setBlacklistModal] = useState<BlacklistModalState | null>(null)
+  const [whitelistModeModal, setWhitelistModeModal] = useState(false)
+  const [autoWhitelistAdmin, setAutoWhitelistAdmin] = useState(true)
+  const [manualAclModal, setManualAclModal] = useState<ManualAclModalState | null>(null)
   const [leaseBusy, setLeaseBusy] = useState(false)
+  const [aclBusy, setAclBusy] = useState(false)
   const [leaseError, setLeaseError] = useState<string | null>(null)
+  const [aclError, setAclError] = useState<string | null>(null)
   const { interfaces, clients } = snapshot
   const staticLeases: StaticDhcpLease[] = snapshot.staticLeases ?? []
+  const dhcpAcl = snapshot.dhcpAccessControl ?? {
+    mode: 'disabled' as DhcpAclMode,
+    dynamicDhcp: true,
+    lanDhcpSection: 'lan',
+    whitelistCount: staticLeases.length,
+    blacklistCount: 0,
+    blacklist: [] as DhcpBlacklistEntry[],
+    adminIp: null,
+    adminMac: null,
+  }
+  const aclMode: DhcpAclMode = dhcpAcl.mode
+  const blacklistEntries: DhcpBlacklistEntry[] = dhcpAcl.blacklist ?? []
+  const blacklistMacSet = new Set(blacklistEntries.map((item) => item.mac.toUpperCase()))
+
+  const isClientBlacklisted = (c: DhcpClient) =>
+    Boolean(c.dhcpBlacklisted || blacklistMacSet.has(c.mac.toUpperCase()))
 
   const isClientStatic = (c: DhcpClient) =>
-    Boolean(c.staticLease || c.leaseExpires === 'Static Lease')
+    !isClientBlacklisted(c) && Boolean(c.staticLease || c.leaseExpires === 'Static Lease')
 
   const filteredInterfaces = interfaces.filter((iface) => {
     if (!searchQuery.trim()) return true
@@ -117,6 +183,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const filteredClients = clients.filter((c) => {
     if (clientFilter === 'online' && !c.active) return false
     if (clientFilter === 'static' && !isClientStatic(c)) return false
+    if (clientFilter === 'blacklisted' && !isClientBlacklisted(c)) return false
     if (clientFilter === 'untrusted' && c.trusted !== false) return false
     if (clientFilter === '5G' && c.band !== '5G') return false
     if (clientFilter === '2.4G' && c.band !== '2.4G') return false
@@ -145,14 +212,37 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     )
   })
 
+  const filteredBlacklistEntries = blacklistEntries.filter((entry) => {
+    if (!searchQuery.trim()) return true
+    const q = searchQuery.toLowerCase()
+    return (
+      (entry.name ?? '').toLowerCase().includes(q) ||
+      (entry.note ?? '').toLowerCase().includes(q) ||
+      entry.mac.toLowerCase().includes(q)
+    )
+  })
+
   const activeCount = clients.filter((c) => c.active).length
   const staticCount = clients.filter(isClientStatic).length
+  const totalWhitelistedCount = staticLeases.length
+  const blacklistedCount = blacklistEntries.length
   const untrustedCount = clients.filter((c) => c.trusted === false).length
+  const unpinnedOnlineCount = clients.filter(
+    (c) => c.active && !isClientStatic(c) && !isClientBlacklisted(c)
+  ).length
+  const adminMacUpper = dhcpAcl.adminMac ? dhcpAcl.adminMac.toUpperCase() : null
+  const isAdminWhitelisted = adminMacUpper
+    ? staticLeases.some((l) => l.mac.toUpperCase() === adminMacUpper)
+    : false
   const wanIface = interfaces.find((i) => i.id === 'wan')
   const lanCidr =
     snapshot.interfaces.find((i) => i.id === 'lan')?.ipv4 || snapshot.system.routerIp
+  const lanPrefixHint = (snapshot.system.routerIp || '192.168.1.1')
+    .split('.')
+    .slice(0, 3)
+    .join('.')
 
-  const openPinForClient = (client: DhcpClient) => {
+  const openPinForClient = (client: DhcpClient, fromBlacklist = false) => {
     setLeaseError(null)
     const defaultName =
       client.staticLeaseName ||
@@ -162,7 +252,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       ip: client.staticLeaseIp || client.ip,
       name: defaultName,
       currentIp: client.ip,
-      isUpdate: Boolean(client.staticLease),
+      isUpdate: Boolean(client.staticLease) && !fromBlacklist,
+      fromBlacklist,
     })
   }
 
@@ -199,6 +290,118 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       setUnpinModal(null)
     } else {
       setLeaseError(res.error || 'Failed to remove static DHCP lease.')
+    }
+  }
+
+  const handleSwitchAclMode = async (nextMode: DhcpAclMode) => {
+    if (!onSetDhcpAclMode || nextMode === aclMode || aclBusy) return
+    setAclError(null)
+    if (nextMode === 'whitelist') {
+      setAutoWhitelistAdmin(true)
+      setWhitelistModeModal(true)
+      return
+    }
+    setAclBusy(true)
+    const res = await onSetDhcpAclMode({ mode: nextMode })
+    setAclBusy(false)
+    if (!res.ok) {
+      setAclError(res.error || 'Failed to update DHCP access control mode.')
+    }
+  }
+
+  const handleConfirmWhitelistMode = async () => {
+    if (!onSetDhcpAclMode) return
+    setAclBusy(true)
+    setAclError(null)
+    const res = await onSetDhcpAclMode({
+      mode: 'whitelist',
+      autoWhitelistAdmin,
+    })
+    setAclBusy(false)
+    if (res.ok) {
+      setWhitelistModeModal(false)
+    } else {
+      setAclError(res.error || 'Failed to enable Whitelist mode.')
+    }
+  }
+
+  const handleConfirmBlacklist = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!blacklistModal || !onAddDhcpBlacklist) return
+    setAclBusy(true)
+    setAclError(null)
+    const res = await onAddDhcpBlacklist({
+      mac: blacklistModal.mac,
+      name: blacklistModal.name.trim() || undefined,
+      note: blacklistModal.note.trim() || undefined,
+    })
+    setAclBusy(false)
+    if (res.ok) {
+      setBlacklistModal(null)
+    } else {
+      setAclError(res.error || 'Failed to blacklist MAC address.')
+    }
+  }
+
+  const handleQuickRemoveBlacklist = async (mac: string, label?: string) => {
+    if (!onRemoveDhcpBlacklist || aclBusy) return
+    setAclBusy(true)
+    setAclError(null)
+    const res = await onRemoveDhcpBlacklist({ mac, label })
+    setAclBusy(false)
+    if (!res.ok) {
+      setAclError(res.error || 'Failed to remove MAC from blacklist.')
+    }
+  }
+
+  const handleWhitelistAllOnline = async () => {
+    if (!onWhitelistAllClients || aclBusy) return
+    setAclBusy(true)
+    setAclError(null)
+    const res = await onWhitelistAllClients({ includeIdle: false })
+    setAclBusy(false)
+    if (!res.ok) {
+      setAclError(res.error || 'Failed to whitelist online devices.')
+    }
+  }
+
+  const handleConfirmManualAcl = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!manualAclModal) return
+    setAclBusy(true)
+    setAclError(null)
+    if (manualAclModal.tab === 'whitelist') {
+      if (!onBindStaticLease) {
+        setAclBusy(false)
+        return
+      }
+      const res = await onBindStaticLease({
+        mac: manualAclModal.mac.trim(),
+        ip: manualAclModal.ip.trim(),
+        name: manualAclModal.name.trim() || undefined,
+      })
+      setAclBusy(false)
+      if (res.ok) {
+        setManualAclModal(null)
+      } else {
+        setAclError(res.error || 'Failed to add MAC to Whitelist / Static DHCP.')
+      }
+    } else {
+      if (!onAddDhcpBlacklist) {
+        setAclBusy(false)
+        return
+      }
+      const res = await onAddDhcpBlacklist({
+        mac: manualAclModal.mac.trim(),
+        name: manualAclModal.name.trim() || undefined,
+        note: manualAclModal.note.trim() || undefined,
+      })
+      setAclBusy(false)
+      if (res.ok) {
+        setManualAclModal(null)
+      } else {
+        setAclError(res.error || 'Failed to add MAC to DHCP Blacklist.')
+      }
     }
   }
 
@@ -525,7 +728,14 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 [
                   { id: 'all', label: 'All' },
                   { id: 'online', label: 'Online' },
-                  { id: 'static', label: staticCount > 0 ? `Static (${staticCount})` : 'Static' },
+                  {
+                    id: 'static',
+                    label: staticCount > 0 ? `Static / Whitelist (${staticCount})` : 'Static / Whitelist',
+                  },
+                  {
+                    id: 'blacklisted',
+                    label: blacklistedCount > 0 ? `Blacklisted (${blacklistedCount})` : 'Blacklisted',
+                  },
                   { id: 'untrusted', label: untrustedCount > 0 ? `Untrusted (${untrustedCount})` : 'Untrusted' },
                   { id: '5G', label: 'WiFi 5G' },
                   { id: '2.4G', label: 'WiFi 2.4G' },
@@ -549,6 +759,138 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           </div>
         </div>
 
+        {/* DHCP MAC Whitelist / Blacklist Access Control Strip */}
+        {onSetDhcpAclMode && (
+          <div className="glass-inset mb-4 rounded-2xl p-3.5 sm:p-4">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl ${
+                    aclMode === 'whitelist'
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : aclMode === 'blacklist'
+                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                      : 'bg-slate-500/12 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {aclMode === 'whitelist' ? (
+                    <ShieldCheck className="h-4.5 w-4.5" />
+                  ) : aclMode === 'blacklist' ? (
+                    <Ban className="h-4.5 w-4.5" />
+                  ) : (
+                    <Shield className="h-4.5 w-4.5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                      DHCP MAC Access Control
+                    </h4>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        aclMode === 'whitelist'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : aclMode === 'blacklist'
+                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                          : 'bg-slate-200/80 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                      }`}
+                    >
+                      {aclMode === 'whitelist'
+                        ? 'Whitelist Only'
+                        : aclMode === 'blacklist'
+                        ? 'Blacklist Active'
+                        : 'Open DHCP'}
+                    </span>
+                    <span className="font-mono-tabular text-[10.5px] text-slate-400">
+                      Whitelisted: <strong className="text-slate-700 dark:text-slate-200">{totalWhitelistedCount}</strong>
+                      {' · '}
+                      Blacklisted: <strong className="text-slate-700 dark:text-slate-200">{blacklistedCount}</strong>
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {aclMode === 'whitelist'
+                      ? 'Strict mode (dynamicdhcp=0): only pinned/whitelisted MACs receive DHCP IPs; unknown & blacklisted devices are denied.'
+                      : aclMode === 'blacklist'
+                      ? 'Dynamic DHCP is open except for blacklisted MACs (option ignore=1), which are denied DHCP leases.'
+                      : 'All LAN/WiFi devices can obtain dynamic DHCP leases. Static IP/MAC bindings remain active.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
+                  {(
+                    [
+                      { id: 'disabled', label: 'Open' },
+                      { id: 'blacklist', label: 'Blacklist' },
+                      { id: 'whitelist', label: 'Whitelist' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={aclBusy}
+                      onClick={() => void handleSwitchAclMode(m.id)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                        aclMode === m.id
+                          ? m.id === 'whitelist'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : m.id === 'blacklist'
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {onWhitelistAllClients && unpinnedOnlineCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={aclBusy}
+                    onClick={() => void handleWhitelistAllOnline()}
+                    title="Pin current IP for all online non-blacklisted clients"
+                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Whitelist Online ({unpinnedOnlineCount})
+                  </button>
+                )}
+
+                {(onBindStaticLease || onAddDhcpBlacklist) && (
+                  <button
+                    type="button"
+                    disabled={aclBusy}
+                    onClick={() => {
+                      setAclError(null)
+                      setManualAclModal({
+                        tab: aclMode === 'blacklist' ? 'blacklist' : 'whitelist',
+                        mac: '',
+                        ip: `${lanPrefixHint}.`,
+                        name: '',
+                        note: '',
+                      })
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-white/85 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-indigo-400/50 hover:text-indigo-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add MAC
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {aclError && !whitelistModeModal && !blacklistModal && !manualAclModal && (
+              <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>{aclError}</span>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
@@ -563,6 +905,13 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.06]">
+              {filteredClients.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-xs text-slate-400">
+                    No active or leased clients match the current filter.
+                  </td>
+                </tr>
+              )}
               {filteredClients.map((client) => {
                 const Icon = clientIcon(client.hostname)
                 const isWifi = client.connectionType === 'wifi'
@@ -582,10 +931,15 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           />
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="max-w-[160px] truncate font-semibold text-slate-800 dark:text-slate-100">
                               {client.hostname}
                             </span>
+                            {client.isCurrentAdmin && (
+                              <span className="inline-flex shrink-0 items-center rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                                This Device
+                              </span>
+                            )}
                             {client.trusted === false && (
                               <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
                                 <ShieldAlert className="h-2.5 w-2.5" />
@@ -654,11 +1008,27 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       )}
                     </td>
                     <td className="py-3 pr-4">
-                      {isClientStatic(client) ? (
+                      {isClientBlacklisted(client) ? (
                         <div className="flex flex-col items-start gap-0.5">
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                            <Ban className="h-3 w-3" />
+                            Blacklisted
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {aclMode === 'disabled' ? 'Saved (paused)' : 'DHCP ignored'}
+                          </span>
+                        </div>
+                      ) : isClientStatic(client) ? (
+                        <div className="flex flex-col items-start gap-0.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
+                              aclMode === 'whitelist'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                            }`}
+                          >
                             <Pin className="h-3 w-3" />
-                            Static
+                            {aclMode === 'whitelist' ? 'Whitelisted' : 'Static'}
                           </span>
                           {client.staticLeaseIp && client.staticLeaseIp !== client.ip && (
                             <span className="font-mono-tabular text-[10px] text-amber-600 dark:text-amber-400">
@@ -667,54 +1037,122 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           )}
                         </div>
                       ) : (
-                        <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
-                          {client.leaseExpires}
-                        </span>
+                        <div className="flex flex-col items-start gap-0.5">
+                          <span className="rounded-lg bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                            {client.leaseExpires}
+                          </span>
+                          {aclMode === 'whitelist' && (
+                            <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                              Not whitelisted
+                            </span>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="py-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
-                        {onBindStaticLease && (
-                          isClientStatic(client) ? (
-                            <>
+                        {isClientBlacklisted(client) ? (
+                          <>
+                            {onRemoveDhcpBlacklist && (
                               <button
                                 type="button"
-                                onClick={() => openPinForClient(client)}
-                                title="Edit static DHCP IP/MAC binding"
+                                disabled={aclBusy}
+                                onClick={() =>
+                                  void handleQuickRemoveBlacklist(client.mac, client.hostname)
+                                }
+                                title="Remove MAC from DHCP blacklist"
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300"
+                              >
+                                Unblacklist
+                              </button>
+                            )}
+                            {onBindStaticLease && (
+                              <button
+                                type="button"
+                                onClick={() => openPinForClient(client, true)}
+                                title="Remove from blacklist and whitelist with static IP"
                                 className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2 py-1 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
                               >
                                 <Pin className="h-3 w-3" />
-                                Edit IP
+                                Whitelist
                               </button>
-                              {onUnbindStaticLease && (
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {onBindStaticLease && (
+                              isClientStatic(client) ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openPinForClient(client)}
+                                    title="Edit static DHCP IP/MAC binding"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2 py-1 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
+                                  >
+                                    <Pin className="h-3 w-3" />
+                                    Edit IP
+                                  </button>
+                                  {onUnbindStaticLease && (
+                                    <button
+                                      type="button"
+                                      disabled={aclMode === 'whitelist' && Boolean(client.isCurrentAdmin)}
+                                      onClick={() => {
+                                        setLeaseError(null)
+                                        setUnpinModal({
+                                          mac: client.mac,
+                                          ip: client.staticLeaseIp || client.ip,
+                                          label: client.staticLeaseName || client.hostname,
+                                        })
+                                      }}
+                                      title={
+                                        aclMode === 'whitelist' && client.isCurrentAdmin
+                                          ? 'Cannot remove this device while Whitelist mode is active'
+                                          : 'Unpin static DHCP lease'
+                                      }
+                                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:text-rose-400"
+                                    >
+                                      <PinOff className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setLeaseError(null)
-                                    setUnpinModal({
-                                      mac: client.mac,
-                                      ip: client.staticLeaseIp || client.ip,
-                                      label: client.staticLeaseName || client.hostname,
-                                    })
-                                  }}
-                                  title="Unpin static DHCP lease"
-                                  className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                                  onClick={() => openPinForClient(client)}
+                                  title="Pin current IP as static DHCP lease (adds to DHCP whitelist)"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200/90 bg-white/80 px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-indigo-400/50 hover:text-indigo-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
                                 >
-                                  <PinOff className="h-3.5 w-3.5" />
+                                  <Pin className="h-3 w-3" />
+                                  {aclMode === 'whitelist' ? 'Whitelist' : 'Pin IP'}
                                 </button>
-                              )}
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => openPinForClient(client)}
-                              title="Pin current IP as static DHCP lease"
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200/90 bg-white/80 px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-indigo-400/50 hover:text-indigo-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
-                            >
-                              <Pin className="h-3 w-3" />
-                              Pin IP
-                            </button>
-                          )
+                              )
+                            )}
+                            {onAddDhcpBlacklist && (
+                              <button
+                                type="button"
+                                disabled={Boolean(client.isCurrentAdmin)}
+                                onClick={() => {
+                                  setAclError(null)
+                                  setBlacklistModal({
+                                    mac: client.mac,
+                                    name:
+                                      client.staticLeaseName ||
+                                      (client.hostname !== client.ip ? client.hostname : ''),
+                                    note: '',
+                                    hasStaticLease: isClientStatic(client),
+                                  })
+                                }}
+                                title={
+                                  client.isCurrentAdmin
+                                    ? 'Cannot blacklist current admin device'
+                                    : 'Blacklist MAC from DHCP'
+                                }
+                                className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:text-rose-400"
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </>
                         )}
                         {client.trusted === false && onTrustDevice ? (
                           <button
@@ -759,7 +1197,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             <div className="mb-2.5 flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
                 <Pin className="h-3.5 w-3.5 text-indigo-500" />
-                Offline Static DHCP Bindings ({offlineStaticLeases.length})
+                Offline Static / Whitelisted DHCP Bindings ({offlineStaticLeases.length})
               </span>
               <span className="text-[11px] text-slate-400">Stored in /etc/config/dhcp</span>
             </div>
@@ -820,6 +1258,89 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
           </div>
         )}
+
+        {/* DHCP Blacklisted MACs Panel */}
+        {filteredBlacklistEntries.length > 0 &&
+          (clientFilter === 'all' || clientFilter === 'blacklisted') && (
+            <div className="mt-5 border-t border-slate-200/70 pt-4 dark:border-white/10">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <Ban className="h-3.5 w-3.5 text-rose-500" />
+                  DHCP Blacklisted MACs ({filteredBlacklistEntries.length})
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {aclMode === 'disabled'
+                    ? 'Paused while Open DHCP mode is active'
+                    : 'Enforced via uci dhcp option ignore=1'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredBlacklistEntries.map((entry) => (
+                  <div
+                    key={entry.mac}
+                    className="glass-inset flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                          {entry.name || entry.mac}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                            aclMode === 'disabled'
+                              ? 'bg-slate-200/80 text-slate-500 dark:bg-white/10 dark:text-slate-400'
+                              : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {aclMode === 'disabled' ? 'Paused' : 'Denied'}
+                        </span>
+                      </div>
+                      <div className="font-mono-tabular text-[10.5px] text-rose-600 dark:text-rose-400">
+                        {entry.mac}
+                      </div>
+                      {entry.note && (
+                        <div className="truncate text-[10px] text-slate-400">{entry.note}</div>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onBindStaticLease && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLeaseError(null)
+                            setPinModal({
+                              mac: entry.mac,
+                              ip: `${lanPrefixHint}.`,
+                              name: entry.name || '',
+                              isUpdate: false,
+                              fromBlacklist: true,
+                            })
+                          }}
+                          title="Move from blacklist to static DHCP whitelist"
+                          className="rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1 text-[10.5px] font-semibold text-slate-600 hover:border-emerald-400/50 hover:text-emerald-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                        >
+                          Whitelist
+                        </button>
+                      )}
+                      {onRemoveDhcpBlacklist && (
+                        <button
+                          type="button"
+                          disabled={aclBusy}
+                          onClick={() =>
+                            void handleQuickRemoveBlacklist(entry.mac, entry.name || entry.mac)
+                          }
+                          title="Remove from DHCP blacklist"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-50 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
       </section>
 
       {/* Pin / Edit Static DHCP Lease Modal */}
@@ -840,7 +1361,11 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 </div>
                 <div>
                   <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {pinModal.isUpdate ? 'Update Static DHCP Lease' : 'Pin Static DHCP Lease'}
+                    {pinModal.fromBlacklist
+                      ? 'Move to DHCP Whitelist (Static Lease)'
+                      : pinModal.isUpdate
+                      ? 'Update Static DHCP Lease'
+                      : 'Pin Static DHCP Lease'}
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Bind IPv4 to MAC in OpenWrt <span className="font-mono-tabular">/etc/config/dhcp</span>
@@ -962,6 +1487,11 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   <span className="font-mono-tabular">{unpinModal.ip}</span> /{' '}
                   <span className="font-mono-tabular">{unpinModal.mac}</span>)? The device will receive a
                   dynamic IP on future renewals.
+                  {aclMode === 'whitelist' && (
+                    <span className="mt-1 block font-medium text-amber-600 dark:text-amber-400">
+                      Whitelist mode is active: removing this binding will deny future DHCP leases to this device.
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
@@ -993,6 +1523,426 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Confirm Enable DHCP Whitelist Mode Modal */}
+      {whitelistModeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !aclBusy && setWhitelistModeModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                  <ShieldCheck className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Enable DHCP Whitelist Mode?
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Sets <span className="font-mono-tabular">dhcp.{dhcpAcl.lanDhcpSection}.dynamicdhcp=&apos;0&apos;</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={aclBusy}
+                onClick={() => setWhitelistModeModal(false)}
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs text-slate-600 dark:text-slate-300">
+              <p>
+                In <strong>Whitelist Only</strong> mode, <span className="font-mono-tabular">dnsmasq</span> disables
+                dynamic IP allocation. Only devices with a <strong>Static DHCP Lease</strong> ({totalWhitelistedCount}{' '}
+                currently configured) will be assigned IP addresses.
+              </p>
+
+              {unpinnedOnlineCount > 0 && (
+                <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <div className="space-y-1.5">
+                    <p>
+                      <strong>{unpinnedOnlineCount}</strong> currently online device(s) are not yet whitelisted
+                      and will fail to renew DHCP leases once their current lease expires.
+                    </p>
+                    {onWhitelistAllClients && (
+                      <button
+                        type="button"
+                        disabled={aclBusy}
+                        onClick={() => void handleWhitelistAllOnline()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        Whitelist All Online Devices First
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {dhcpAcl.adminIp && (
+                <label className="glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl p-3">
+                  <input
+                    type="checkbox"
+                    checked={isAdminWhitelisted || autoWhitelistAdmin}
+                    disabled={isAdminWhitelisted}
+                    onChange={(e) => setAutoWhitelistAdmin(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 rounded accent-emerald-600"
+                  />
+                  <span className="text-[11px] leading-relaxed">
+                    <strong className="text-slate-800 dark:text-slate-100">
+                      Self-lockout protection
+                    </strong>
+                    {isAdminWhitelisted ? (
+                      <span className="block text-emerald-600 dark:text-emerald-400">
+                        This admin device (<span className="font-mono-tabular">{dhcpAcl.adminIp}</span>
+                        {dhcpAcl.adminMac ? ` / ${dhcpAcl.adminMac}` : ''}) is already whitelisted.
+                      </span>
+                    ) : (
+                      <span className="block text-slate-500 dark:text-slate-400">
+                        Automatically pin this admin device (
+                        <span className="font-mono-tabular">{dhcpAcl.adminIp}</span>
+                        {dhcpAcl.adminMac ? ` / ${dhcpAcl.adminMac}` : ''}) to the whitelist before enabling.
+                      </span>
+                    )}
+                  </span>
+                </label>
+              )}
+
+              {aclError && (
+                <div className="flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{aclError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={aclBusy}
+                onClick={() => setWhitelistModeModal(false)}
+                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={aclBusy}
+                onClick={() => void handleConfirmWhitelistMode()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-60"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {aclBusy ? 'Applying...' : 'Enable Whitelist Mode'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Blacklist Client Modal */}
+      {blacklistModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !aclBusy && setBlacklistModal(null)}
+        >
+          <form
+            onSubmit={handleConfirmBlacklist}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                  <Ban className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Add MAC to DHCP Blacklist
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Configures <span className="font-mono-tabular">option ignore &apos;1&apos;</span> in{' '}
+                    <span className="font-mono-tabular">/etc/config/dhcp</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={aclBusy}
+                onClick={() => setBlacklistModal(null)}
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs">
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">MAC Address</span>
+                <input
+                  value={blacklistModal.mac}
+                  readOnly
+                  className="font-mono-tabular mt-1 w-full cursor-not-allowed rounded-xl border border-slate-200/80 bg-slate-100/80 px-3 py-2 text-xs text-slate-500 outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400"
+                />
+              </label>
+
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Label / Hostname <span className="font-normal text-slate-400">(optional)</span>
+                </span>
+                <input
+                  value={blacklistModal.name}
+                  onChange={(e) => setBlacklistModal({ ...blacklistModal, name: e.target.value })}
+                  placeholder="e.g. unknown-phone"
+                  maxLength={63}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-rose-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Reason / Note <span className="font-normal text-slate-400">(optional)</span>
+                </span>
+                <input
+                  value={blacklistModal.note}
+                  onChange={(e) => setBlacklistModal({ ...blacklistModal, note: e.target.value })}
+                  placeholder="e.g. Unauthorized device"
+                  maxLength={120}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-rose-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+
+              {blacklistModal.hasStaticLease && (
+                <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    This device currently has a static DHCP lease. Blacklisting it will replace its static
+                    IP reservation with a DHCP ignore rule.
+                  </span>
+                </div>
+              )}
+
+              {aclMode === 'disabled' && (
+                <div className="flex items-start gap-2 rounded-xl bg-sky-500/10 px-3 py-2 text-[11px] text-sky-700 dark:text-sky-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>DHCP Access Control will automatically switch to Blacklist mode.</span>
+                </div>
+              )}
+
+              {aclError && (
+                <div className="flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{aclError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={aclBusy}
+                onClick={() => setBlacklistModal(null)}
+                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={aclBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                {aclBusy ? 'Blocking...' : 'Blacklist MAC'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Manual Add MAC to Whitelist / Blacklist Modal */}
+      {manualAclModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+          onClick={() => !aclBusy && setManualAclModal(null)}
+        >
+          <form
+            onSubmit={handleConfirmManualAcl}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl ${
+                    manualAclModal.tab === 'whitelist'
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {manualAclModal.tab === 'whitelist' ? (
+                    <ShieldCheck className="h-4.5 w-4.5" />
+                  ) : (
+                    <Ban className="h-4.5 w-4.5" />
+                  )}
+                </div>
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Add DHCP MAC Rule
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Pre-register an offline MAC to Whitelist or Blacklist
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={aclBusy}
+                onClick={() => setManualAclModal(null)}
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
+              <button
+                type="button"
+                onClick={() => {
+                  setAclError(null)
+                  setManualAclModal({ ...manualAclModal, tab: 'whitelist' })
+                }}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                  manualAclModal.tab === 'whitelist'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Whitelist (Static IP)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAclError(null)
+                  setManualAclModal({ ...manualAclModal, tab: 'blacklist' })
+                }}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                  manualAclModal.tab === 'blacklist'
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                Blacklist (Deny DHCP)
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs">
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">MAC Address</span>
+                <input
+                  required
+                  value={manualAclModal.mac}
+                  onChange={(e) => setManualAclModal({ ...manualAclModal, mac: e.target.value })}
+                  placeholder="AA:BB:CC:DD:EE:FF"
+                  className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs uppercase outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+
+              {manualAclModal.tab === 'whitelist' && (
+                <label className="block">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    Static IPv4 Address{' '}
+                    <span className="font-mono-tabular font-normal text-slate-400">({lanCidr})</span>
+                  </span>
+                  <input
+                    required
+                    value={manualAclModal.ip}
+                    onChange={(e) => setManualAclModal({ ...manualAclModal, ip: e.target.value })}
+                    placeholder={`${lanPrefixHint}.150`}
+                    className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-emerald-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  />
+                </label>
+              )}
+
+              <label className="block">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Hostname / Label <span className="font-normal text-slate-400">(optional)</span>
+                </span>
+                <input
+                  value={manualAclModal.name}
+                  onChange={(e) => setManualAclModal({ ...manualAclModal, name: e.target.value })}
+                  placeholder={
+                    manualAclModal.tab === 'whitelist' ? 'e.g. ip-camera-front' : 'e.g. blocked-guest'
+                  }
+                  maxLength={63}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-indigo-400 dark:border-white/10 dark:bg-white/[0.06]"
+                />
+              </label>
+
+              {manualAclModal.tab === 'blacklist' && (
+                <label className="block">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    Reason / Note <span className="font-normal text-slate-400">(optional)</span>
+                  </span>
+                  <input
+                    value={manualAclModal.note}
+                    onChange={(e) => setManualAclModal({ ...manualAclModal, note: e.target.value })}
+                    placeholder="e.g. Unauthorized client"
+                    maxLength={120}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-rose-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  />
+                </label>
+              )}
+
+              {aclError && (
+                <div className="flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{aclError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={aclBusy}
+                onClick={() => setManualAclModal(null)}
+                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={aclBusy}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:opacity-60 ${
+                  manualAclModal.tab === 'whitelist'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-rose-600 hover:bg-rose-500'
+                }`}
+              >
+                {manualAclModal.tab === 'whitelist' ? (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {aclBusy ? 'Saving...' : 'Add to Whitelist'}
+                  </>
+                ) : (
+                  <>
+                    <Ban className="h-3.5 w-3.5" />
+                    {aclBusy ? 'Saving...' : 'Add to Blacklist'}
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
