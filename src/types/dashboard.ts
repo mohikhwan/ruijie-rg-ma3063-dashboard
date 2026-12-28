@@ -486,3 +486,153 @@ export interface DashboardSettings {
   hidePublicIp: boolean
   quickApps: QuickAppLink[]
 }
+
+export type WifiBand = '2.4G' | '5G'
+
+export type WifiEncryption =
+  | 'none'
+  | 'psk2'
+  | 'psk-mixed'
+  | 'sae-mixed'
+  | 'sae'
+  | 'wep'
+  | (string & {})
+
+export type WifiTxPowerPreset = 'low' | 'medium' | 'high'
+
+export type WifiMode =
+  | 'b/g/n'
+  | 'b/g/n/ax'
+  | 'ac/ax'
+  | 'a/n/ac/ax'
+  | 'b'
+  | 'g'
+  | 'n'
+  | 'ac'
+  | 'ax'
+  | (string & {})
+
+export type WifiChannelWidth = 'auto' | '20' | '40' | '80' | '160'
+
+export interface WifiChannelOption {
+  channel: number
+  freqMhz?: number
+  dfs?: boolean
+  cacSeconds?: number
+  maxWidthMhz?: number
+}
+
+export interface WifiRadioInfo {
+  id: string
+  band: WifiBand
+  status: 'up' | 'disabled'
+  mode: WifiMode
+  supportedModes: WifiMode[]
+  pureOnlySupported?: boolean
+  channel: number | 'auto'
+  activeChannel?: number
+  allowedChannels: WifiChannelOption[]
+  bandwidth: WifiChannelWidth
+  activeBandwidthMhz?: number
+  supportedBandwidths?: WifiChannelWidth[]
+  country?: string
+  txPowerPreset: WifiTxPowerPreset
+  txPowerDbm?: number
+  bandSteeringEnabled?: boolean
+  ssidIds: string[]
+}
+
+export interface WifiSsidInfo {
+  sectionId: string
+  radioId: string
+  band: WifiBand
+  role: 'primary' | 'guest'
+  ifname?: string
+  ssid: string
+  enabled: boolean
+  hidden: boolean
+  encryption: WifiEncryption
+  hasPassword: boolean
+  passwordLength?: number
+  isolate?: boolean
+  clientCount: number
+}
+
+export interface WifiGuestConfig {
+  enabled: boolean
+  band: '2.4G'
+  sectionId?: string
+  ssid: string
+  encryption: WifiEncryption
+  hasPassword: boolean
+  isolate: boolean
+  durationHours: number
+  expiresAt?: number | null
+  bandwidthCapKbps?: number
+}
+
+export interface WifiAdminConnection {
+  type: 'wifi' | 'lan' | 'unknown'
+  band?: WifiBand
+  ssid?: string
+}
+
+export interface WifiPendingConfirm {
+  token: string
+  expiresAt: number
+  remainingSec: number
+  isDfs?: boolean
+}
+
+export interface WifiOverviewResponse {
+  supported: boolean
+  radios: WifiRadioInfo[]
+  ssids: WifiSsidInfo[]
+  guest: WifiGuestConfig
+  adminConnection?: WifiAdminConnection
+  pendingConfirm?: WifiPendingConfirm | null
+  warnings?: string[]
+}
+
+export interface WifiQrTarget {
+  sectionId?: string
+  ssid: string
+  band: WifiBand
+  role: 'primary' | 'guest'
+  encryption: WifiEncryption
+  hidden?: boolean
+  hasPassword: boolean
+  password?: string
+}
+
+export interface SaveWifiSsidPayload {
+  sectionId: string
+  ssid: string
+  encryption: WifiEncryption
+  key?: string
+  keepPassword?: boolean
+  hidden: boolean
+  enabled: boolean
+  txPowerPreset?: WifiTxPowerPreset
+  force?: boolean
+}
+
+export interface SaveWifiRadioPayload {
+  radioId: string
+  mode: WifiMode
+  channel: number | 'auto'
+  bandwidth: WifiChannelWidth
+  txPowerPreset?: WifiTxPowerPreset
+  force?: boolean
+}
+
+export interface SetGuestWifiPayload {
+  enabled: boolean
+  ssid: string
+  encryption: WifiEncryption
+  key?: string
+  keepPassword?: boolean
+  isolate: boolean
+  durationHours: number
+  bandwidthCapKbps?: number
+}

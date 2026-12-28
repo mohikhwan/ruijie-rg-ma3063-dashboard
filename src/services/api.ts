@@ -12,7 +12,11 @@ import type {
   IpCamera,
   RouterSchedulesConfig,
   RouterSchedulesResponse,
+  SaveWifiRadioPayload,
+  SaveWifiSsidPayload,
+  SetGuestWifiPayload,
   SpeedtestStatus,
+  WifiOverviewResponse,
 } from '../types/dashboard'
 import { buildDefaultTemplates, hydrateAlertTemplates } from '../utils/alertTemplates'
 import {
@@ -1600,5 +1604,282 @@ export async function pingMiniServer(
       server.status === 'offline'
         ? `${server.ip} unreachable`
         : `Reply from ${server.ip} in ${simLatency} ms`,
+  }
+}
+
+function isUnsupportedWifiAction(res: Response, data: Record<string, unknown>): boolean {
+  if (isOutdatedActionFallback(res, data)) return true
+  if (res.status === 400 && typeof data.error === 'string') {
+    return data.error.toLowerCase().includes('unknown api action')
+  }
+  return false
+}
+
+export async function fetchWifiOverview(
+  settings: DashboardSettings
+): Promise<{ supported: boolean; data: WifiOverviewResponse | null; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=get_wifi`,
+      { headers: { Accept: 'application/json' } },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { supported: false, data: null }
+    }
+    if (parseError) {
+      return { supported: false, data: null, error: parseError }
+    }
+    if (!res.ok) {
+      return {
+        supported: false,
+        data: null,
+        error:
+          (typeof data.error === 'string' && data.error) ||
+          `Failed to load Wi-Fi settings (HTTP ${res.status})`,
+      }
+    }
+    const parsed = data as Partial<WifiOverviewResponse>
+    if (!Array.isArray(parsed.radios) || !Array.isArray(parsed.ssids)) {
+      return { supported: false, data: null }
+    }
+    return {
+      supported: true,
+      data: {
+        supported: true,
+        radios: parsed.radios,
+        ssids: parsed.ssids,
+        guest: parsed.guest ?? {
+          enabled: false,
+          band: '2.4G',
+          ssid: '',
+          encryption: 'psk2',
+          hasPassword: false,
+          isolate: true,
+          durationHours: 0,
+        },
+        adminConnection: parsed.adminConnection,
+        pendingConfirm: parsed.pendingConfirm ?? null,
+        warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+      },
+    }
+  } catch (err) {
+    return {
+      supported: false,
+      data: null,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function revealWifiKey(
+  settings: DashboardSettings,
+  sectionId: string
+): Promise<{ ok: boolean; key?: string; unsupported?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=reveal_wifi_key`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ sectionId }),
+      },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, unsupported: true, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true && typeof data.key === 'string') {
+      return { ok: true, key: data.key }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to reveal Wi-Fi password (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function saveWifiSsid(
+  settings: DashboardSettings,
+  payload: SaveWifiSsidPayload
+): Promise<{
+  ok: boolean
+  requiresConfirm?: boolean
+  confirmToken?: string
+  rollbackInSec?: number
+  unsupported?: boolean
+  error?: string
+}> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=save_wifi`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      10000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, unsupported: true, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        requiresConfirm: Boolean(data.requiresConfirm),
+        confirmToken: typeof data.confirmToken === 'string' ? data.confirmToken : undefined,
+        rollbackInSec: typeof data.rollbackInSec === 'number' ? data.rollbackInSec : undefined,
+      }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to save Wi-Fi settings (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function saveWifiRadio(
+  settings: DashboardSettings,
+  payload: SaveWifiRadioPayload
+): Promise<{
+  ok: boolean
+  requiresConfirm?: boolean
+  confirmToken?: string
+  rollbackInSec?: number
+  unsupported?: boolean
+  error?: string
+}> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=save_wifi_radio`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      10000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, unsupported: true, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        requiresConfirm: Boolean(data.requiresConfirm),
+        confirmToken: typeof data.confirmToken === 'string' ? data.confirmToken : undefined,
+        rollbackInSec: typeof data.rollbackInSec === 'number' ? data.rollbackInSec : undefined,
+      }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to save radio settings (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function confirmWifiChange(
+  settings: DashboardSettings,
+  token: string
+): Promise<{ ok: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=confirm_wifi`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ token }),
+      },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to confirm Wi-Fi change (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function setGuestWifi(
+  settings: DashboardSettings,
+  payload: SetGuestWifiPayload
+): Promise<{ ok: boolean; expiresAt?: number | null; unsupported?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=set_guest_wifi`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      10000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, unsupported: true, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : null,
+      }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to update Guest Wi-Fi (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
   }
 }
