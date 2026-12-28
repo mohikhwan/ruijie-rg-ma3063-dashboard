@@ -367,9 +367,35 @@ export interface DashboardSnapshot {
   cameras: IpCamera[]
 }
 
+export type AlertTemplateKey =
+  | 'header'
+  | 'footer'
+  | 'router_temp_alert'
+  | 'router_temp_recovery'
+  | 'server_temp_alert'
+  | 'server_temp_recovery'
+  | 'server_offline'
+  | 'server_online'
+  | 'camera_offline'
+  | 'camera_online'
+  | 'wan_down'
+  | 'wan_up'
+  | 'wan_ip_changed'
+  | 'isp_degraded'
+  | 'isp_recovered'
+  | 'unknown_device_joined'
+  | 'unknown_device_left'
+
+export interface AlertTemplateConfig {
+  enabled: boolean
+  body: string
+}
+
 export interface AlertConfig {
   enabled: boolean
   provider: 'telegram' | 'ntfy' | 'discord'
+  parseMode?: 'html' | 'plain'
+  checkIntervalMin?: number
   telegramBotToken: string
   telegramChatId: string
   telegramThreadId: string
@@ -383,6 +409,7 @@ export interface AlertConfig {
   notifyWanDown: boolean
   notifyNewDevice: boolean
   notifyIspDegraded: boolean
+  templates?: Partial<Record<AlertTemplateKey, AlertTemplateConfig>>
 }
 
 export type WifiScheduleBand = '2.4G' | '5G' | 'guest'

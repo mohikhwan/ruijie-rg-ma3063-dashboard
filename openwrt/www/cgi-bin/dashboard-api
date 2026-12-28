@@ -2019,7 +2019,10 @@ if action == "import_backup" then
 			end
 		end
 		if parsed.alerts.enabled then
-			kept_cron[#kept_cron + 1] = "*/5 * * * * " .. CFG.ALERT_MONITOR_BIN
+			local iv = math.floor(tonumber(parsed.alerts.checkIntervalMin) or 5)
+			if iv < 1 then iv = 1 elseif iv > 60 then iv = 60 end
+			local cron_expr = (iv == 1 and "* * * * *") or (iv == 60 and "0 * * * *") or ("*/" .. tostring(iv) .. " * * * *")
+			kept_cron[#kept_cron + 1] = cron_expr .. " " .. CFG.ALERT_MONITOR_BIN
 		end
 		os.execute("mkdir -p /etc/crontabs")
 		write_file(CFG.CRONTAB_FILE, (#kept_cron > 0 and (table.concat(kept_cron, "\n") .. "\n") or ""))
@@ -2795,6 +2798,8 @@ if action == "get_alerts" then
 	local cfg = read_json(CFG.ALERTS_FILE) or {
 		enabled = false,
 		provider = "telegram",
+		parseMode = "html",
+		checkIntervalMin = 5,
 		telegramBotToken = "",
 		telegramChatId = "",
 		telegramThreadId = "",
@@ -2809,6 +2814,8 @@ if action == "get_alerts" then
 		notifyNewDevice = true,
 		notifyIspDegraded = true,
 	}
+	if cfg.parseMode == nil then cfg.parseMode = "html" end
+	if cfg.checkIntervalMin == nil then cfg.checkIntervalMin = 5 end
 	if cfg.notifyNewDevice == nil then cfg.notifyNewDevice = true end
 	if cfg.notifyIspDegraded == nil then cfg.notifyIspDegraded = true end
 	if cfg.packetLossThreshold == nil then cfg.packetLossThreshold = 20 end
@@ -2825,6 +2832,9 @@ if action == "save_alerts" then
 		send_json({ ok = false, error = "Invalid alert config JSON" }, "400 Bad Request")
 		os.exit(0)
 	end
+	local iv = math.floor(tonumber(parsed.checkIntervalMin) or 5)
+	if iv < 1 then iv = 1 elseif iv > 60 then iv = 60 end
+	parsed.checkIntervalMin = iv
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(CFG.ALERTS_FILE, cjson.encode(parsed))
 	-- Sync cron job cleanly
@@ -2836,16 +2846,45 @@ if action == "save_alerts" then
 		end
 	end
 	if parsed.enabled then
-		kept[#kept + 1] = "*/5 * * * * " .. CFG.ALERT_MONITOR_BIN
+		local cron_expr = (iv == 1 and "* * * * *") or (iv == 60 and "0 * * * *") or ("*/" .. tostring(iv) .. " * * * *")
+		kept[#kept + 1] = cron_expr .. " " .. CFG.ALERT_MONITOR_BIN
 	end
-	write_file(CFG.CRONTAB_FILE, table.concat(kept, "\n") .. "\n")
-	os.execute("/etc/init.d/cron reload >/dev/null 2>&1; sync")
+	os.execute("mkdir -p /etc/crontabs")
+	write_file(CFG.CRONTAB_FILE, (#kept > 0 and (table.concat(kept, "\n") .. "\n") or ""))
+	os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
+	os.execute("sync")
 	send_json({ ok = true })
 	os.exit(0)
 end
 
 if action == "test_alert" then
-	local out = run_cmd(CFG.ALERT_MONITOR_BIN .. " --test 2>&1")
+	if not read_file(CFG.ALERT_MONITOR_BIN) then
+		send_json({
+			ok = false,
+			message = "Alert monitor (" .. CFG.ALERT_MONITOR_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local tpl_key = q.templateKey
+	if (not tpl_key or tpl_key == "") and method == "POST" then
+		local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+		if len > 0 then
+			local body = io.stdin:read(len) or ""
+			local b_ok, parsed_body = pcall(cjson.decode, body)
+			if b_ok and type(parsed_body) == "table" and type(parsed_body.templateKey) == "string" then
+				tpl_key = parsed_body.templateKey
+			end
+		end
+	end
+	local cmd = "lua " .. shell_quote(CFG.ALERT_MONITOR_BIN) .. " --test"
+	if tpl_key and tpl_key ~= "" then
+		if not tpl_key:match("^[%w_]+$") then
+			send_json({ ok = false, message = "Invalid templateKey" }, "400 Bad Request")
+			os.exit(0)
+		end
+		cmd = cmd .. " " .. tpl_key
+	end
+	local out = run_cmd(cmd .. " </dev/null 2>&1")
 	local ok, parsed = pcall(cjson.decode, out)
 	if ok and type(parsed) == "table" then
 		send_json(parsed, parsed.ok and "200 OK" or "400 Bad Request")

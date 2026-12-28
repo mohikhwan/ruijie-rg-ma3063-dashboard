@@ -1,5 +1,6 @@
 import type {
   AlertConfig,
+  AlertTemplateKey,
   ArmMiniServer,
   ClientBlockMode,
   DashboardSettings,
@@ -13,6 +14,7 @@ import type {
   RouterSchedulesResponse,
   SpeedtestStatus,
 } from '../types/dashboard'
+import { buildDefaultTemplates, hydrateAlertTemplates } from '../utils/alertTemplates'
 import {
   DEFAULT_SETTINGS,
   INITIAL_CAMERAS,
@@ -522,6 +524,8 @@ export async function importDashboardBackup(
 export const DEFAULT_ALERT_CONFIG: AlertConfig = {
   enabled: false,
   provider: 'telegram',
+  parseMode: 'html',
+  checkIntervalMin: 5,
   telegramBotToken: '',
   telegramChatId: '',
   telegramThreadId: '',
@@ -535,6 +539,7 @@ export const DEFAULT_ALERT_CONFIG: AlertConfig = {
   notifyWanDown: true,
   notifyNewDevice: true,
   notifyIspDegraded: true,
+  templates: buildDefaultTemplates(),
 }
 
 export async function fetchAlertConfig(settings: DashboardSettings): Promise<AlertConfig> {
@@ -545,9 +550,22 @@ export async function fetchAlertConfig(settings: DashboardSettings): Promise<Ale
       { headers: { Accept: 'application/json' } },
       4000
     )
-    if (!res.ok) return DEFAULT_ALERT_CONFIG
-    const data = (await res.json()) as Partial<AlertConfig>
-    return { ...DEFAULT_ALERT_CONFIG, ...data }
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError || !res.ok || isOutdatedActionFallback(res, data)) return DEFAULT_ALERT_CONFIG
+    const parsed = data as Partial<AlertConfig>
+    const rawInterval = Number(parsed.checkIntervalMin)
+    const checkIntervalMin =
+      Number.isFinite(rawInterval) && rawInterval >= 1 && rawInterval <= 60
+        ? Math.floor(rawInterval)
+        : 5
+    const merged: AlertConfig = {
+      ...DEFAULT_ALERT_CONFIG,
+      ...parsed,
+      parseMode: parsed.parseMode === 'plain' ? 'plain' : 'html',
+      checkIntervalMin,
+    }
+    merged.templates = hydrateAlertTemplates(merged)
+    return merged
   } catch {
     return DEFAULT_ALERT_CONFIG
   }
@@ -556,32 +574,59 @@ export async function fetchAlertConfig(settings: DashboardSettings): Promise<Ale
 export async function saveAlertConfig(
   settings: DashboardSettings,
   config: AlertConfig
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; error?: string }> {
   const base = getApiBase(settings)
   try {
     const res = await fetchWithTimeout(
       `${base}?action=save_alerts`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(config),
       },
       5000
     )
-    return { ok: res.ok }
-  } catch {
-    return { ok: false }
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error: (typeof data.error === 'string' && data.error) || `HTTP ${res.status}`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
   }
 }
 
 export async function sendTestAlert(
-  settings: DashboardSettings
+  settings: DashboardSettings,
+  templateKey?: AlertTemplateKey
 ): Promise<{ ok: boolean; message: string }> {
   const base = getApiBase(settings)
   try {
-    const res = await fetchWithTimeout(`${base}?action=test_alert`, { method: 'POST' }, 12000)
-    const data = (await res.json()) as { ok?: boolean; message?: string }
-    return { ok: Boolean(data.ok), message: data.message || `HTTP ${res.status}` }
+    const url = templateKey
+      ? `${base}?action=test_alert&templateKey=${encodeURIComponent(templateKey)}`
+      : `${base}?action=test_alert`
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(templateKey ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: templateKey ? JSON.stringify({ templateKey }) : undefined,
+      },
+      12000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, message: parseError }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, message: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: Boolean(data.ok),
+      message: (typeof data.message === 'string' && data.message) || `HTTP ${res.status}`,
+    }
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : 'Test failed' }
   }
