@@ -1,7 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
+  ArrowUpRight,
   Bell,
   Camera,
+  Check,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -9,6 +13,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  History,
   LayoutTemplate,
   MessageSquareCode,
   RotateCcw,
@@ -18,13 +23,16 @@ import {
   ShieldAlert,
   Sparkles,
   Thermometer,
+  Trash2,
 } from 'lucide-react'
 import type {
   AlertConfig,
   AlertTemplateConfig,
   AlertTemplateKey,
   DashboardSettings,
+  NavSection,
 } from '../types/dashboard'
+import { formatAlertTimestamp, type NotificationHistoryEntry } from '../utils/alertCenter'
 import {
   DEFAULT_ALERT_CONFIG,
   fetchAlertConfig,
@@ -44,6 +52,27 @@ import {
 
 interface NotificationsViewProps {
   settings: DashboardSettings
+  activeTab: 'settings' | 'history'
+  onTabChange: (tab: 'settings' | 'history') => void
+  alertHistory: NotificationHistoryEntry[]
+  unreadAlertsCount: number
+  onMarkAlertRead: (eventKey: string) => void
+  onMarkAllAlertsRead: () => void
+  onClearResolvedAlerts: () => void
+  onNavigateSection: (section: NavSection) => void
+  searchQuery?: string
+}
+
+type HistoryFilter = 'all' | 'active' | 'unread' | 'resolved'
+
+const TARGET_LABEL: Record<NavSection, string> = {
+  overview: 'Overview',
+  servers: 'Mini Servers',
+  cameras: 'IP Cameras',
+  network: 'Network',
+  system: 'System',
+  notifications: 'Notifications',
+  settings: 'Settings',
 }
 
 const KIND_BADGE: Record<string, string> = {
@@ -162,7 +191,18 @@ function renderTokens(tokens: PreviewToken[]) {
   })
 }
 
-export const NotificationsView: React.FC<NotificationsViewProps> = ({ settings }) => {
+export const NotificationsView: React.FC<NotificationsViewProps> = ({
+  settings,
+  activeTab,
+  onTabChange,
+  alertHistory,
+  unreadAlertsCount,
+  onMarkAlertRead,
+  onMarkAllAlertsRead,
+  onClearResolvedAlerts,
+  onNavigateSection,
+  searchQuery = '',
+}) => {
   const [alertCfg, setAlertCfg] = useState<AlertConfig>(DEFAULT_ALERT_CONFIG)
   const [savingAlerts, setSavingAlerts] = useState(false)
   const [testingAlert, setTestingAlert] = useState(false)
@@ -170,6 +210,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ settings }
   const [alertFeedback, setAlertFeedback] = useState<string | null>(null)
   const [showBotToken, setShowBotToken] = useState(false)
   const [activeCategory, setActiveCategory] = useState<AlertTemplateCategory | 'all'>('all')
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all')
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({})
   const textareaRefs = useRef<Partial<Record<AlertTemplateKey, HTMLTextAreaElement | null>>>({})
 
@@ -319,8 +360,347 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ settings }
 
   const parseMode = alertCfg.parseMode === 'plain' ? 'plain' : 'html'
 
+  const activeAlertsCount = useMemo(
+    () => alertHistory.filter((e) => e.status === 'active').length,
+    [alertHistory]
+  )
+  const resolvedAlertsCount = alertHistory.length - activeAlertsCount
+
+  const filteredHistory = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return alertHistory.filter((entry) => {
+      if (historyFilter === 'active' && entry.status !== 'active') return false
+      if (historyFilter === 'unread' && entry.read) return false
+      if (historyFilter === 'resolved' && entry.status !== 'resolved') return false
+      if (q) {
+        const hay = `${entry.title} ${entry.detail} ${entry.category} ${entry.status}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [alertHistory, historyFilter, searchQuery])
+
   return (
     <div className="space-y-5">
+      {/* Compact Workspace Sub-Navigation Bar (2 Tabs) */}
+      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 sm:px-4">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => onTabChange('settings')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'settings'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Bell className="h-3.5 w-3.5" />
+            Bot &amp; Templates
+            <span
+              className={`h-2 w-2 rounded-full ${
+                alertCfg.enabled ? 'bg-emerald-500' : 'bg-slate-400'
+              }`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => onTabChange('history')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'history'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            Alert History
+            {unreadAlertsCount > 0 ? (
+              <span className="font-mono-tabular rounded-md bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {unreadAlertsCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+
+        {/* Quick Status Glance */}
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                activeAlertsCount > 0 ? 'bg-amber-500 animate-pulse-dot' : 'bg-emerald-500'
+              }`}
+            />
+            {activeAlertsCount > 0
+              ? `${activeAlertsCount} active alert${activeAlertsCount === 1 ? '' : 's'}`
+              : 'All sensors healthy'}
+          </span>
+          <span className="hidden text-slate-300 sm:inline dark:text-slate-600">·</span>
+          <span className="font-mono-tabular hidden sm:inline">
+            {alertCfg.enabled ? `Cron every ${intervalLabel.short}` : 'Monitor paused'}
+          </span>
+        </div>
+      </div>
+
+      {/* TAB 1: Alert History (Synced with Navbar Bell) */}
+      {activeTab === 'history' && (
+        <div className="space-y-5">
+          {/* History Summary Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="glass-panel rounded-3xl p-4 sm:p-5">
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>Active Health Alerts</span>
+                <AlertTriangle
+                  className={`h-4 w-4 ${activeAlertsCount > 0 ? 'text-amber-500' : 'text-emerald-500'}`}
+                />
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    activeAlertsCount > 0 ? 'bg-amber-500 animate-pulse-dot' : 'bg-emerald-500'
+                  }`}
+                />
+                <span className="font-mono-tabular text-xl font-bold text-slate-900 dark:text-white">
+                  {activeAlertsCount}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {activeAlertsCount === 0 ? 'All Clear' : 'ongoing'}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Automatically transitions to resolved when health recovers
+              </p>
+            </div>
+
+            <div className="glass-panel rounded-3xl p-4 sm:p-5">
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>Unread Notifications</span>
+                <Bell
+                  className={`h-4 w-4 ${unreadAlertsCount > 0 ? 'text-rose-500' : 'text-slate-400'}`}
+                />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono-tabular text-xl font-bold text-slate-900 dark:text-white">
+                  {unreadAlertsCount}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {unreadAlertsCount === 0 ? 'All caught up' : 'pending review'}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Synced with top-bar bell badge &amp; persisted across reloads
+              </p>
+            </div>
+
+            <div className="glass-panel rounded-3xl p-4 sm:p-5">
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>Recorded Events</span>
+                <History className="h-4 w-4 text-sky-500" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono-tabular text-xl font-bold text-slate-900 dark:text-white">
+                  {alertHistory.length}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {resolvedAlertsCount} resolved
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Recent dashboard health alerts stored locally (up to 100 events)
+              </p>
+            </div>
+          </div>
+
+          {/* Alert History Timeline Card */}
+          <section className="glass-panel rounded-3xl p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                  <History className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Notification History
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Real-time alert log synced with the navbar bell · identical alerts deduplicated for 6 hours
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={unreadAlertsCount === 0}
+                  onClick={onMarkAllAlertsRead}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/75 px-3 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-sky-400/50 hover:text-sky-600 disabled:cursor-not-allowed disabled:opacity-45 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  Mark All Read
+                </button>
+                <button
+                  type="button"
+                  disabled={resolvedAlertsCount === 0}
+                  onClick={onClearResolvedAlerts}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/75 px-3 py-1.5 text-[11px] font-semibold text-slate-600 transition-colors hover:border-rose-400/50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-45 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear Resolved
+                </button>
+              </div>
+            </div>
+
+            {/* Filter Pills */}
+            <div className="mt-4 flex flex-wrap items-center gap-1 rounded-2xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
+              {(
+                [
+                  { id: 'all', label: `All (${alertHistory.length})` },
+                  { id: 'active', label: `Active (${activeAlertsCount})` },
+                  { id: 'unread', label: `Unread (${unreadAlertsCount})` },
+                  { id: 'resolved', label: `Resolved (${resolvedAlertsCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setHistoryFilter(tab.id)}
+                  className={`rounded-xl px-3 py-1.5 text-[11px] font-semibold transition-colors ${
+                    historyFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* History List */}
+            {filteredHistory.length === 0 ? (
+              <div className="glass-inset mt-4 flex flex-col items-center justify-center rounded-2xl px-6 py-10 text-center">
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-5 w-5" />
+                </div>
+                <p className="mt-3 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  {alertHistory.length === 0
+                    ? 'No health alerts recorded yet'
+                    : 'No notifications match this filter'}
+                </p>
+                <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+                  {alertHistory.length === 0
+                    ? 'Router sensors, mini servers, IP cameras, and WAN uplinks look healthy. New alerts will appear here automatically.'
+                    : 'Try switching filter tabs or clearing the top search bar.'}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-2.5">
+                {filteredHistory.map((entry) => {
+                  const catMeta = CATEGORY_ICON_META[entry.category] ?? CATEGORY_ICON_META.system
+                  const CatIcon = catMeta.icon
+                  const isActive = entry.status === 'active'
+                  return (
+                    <div
+                      key={entry.eventKey}
+                      className={`glass-inset flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 transition-colors ${
+                        !entry.read
+                          ? 'border-sky-400/40 bg-sky-500/[0.04] dark:border-sky-400/25 dark:bg-sky-500/[0.06]'
+                          : 'border-slate-200/70 dark:border-white/10'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <div
+                          className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${catMeta.tone}`}
+                        >
+                          <CatIcon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {!entry.read && (
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full bg-rose-500"
+                                title="Unread"
+                              />
+                            )}
+                            <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {entry.title}
+                            </span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                                entry.severity === 'crit'
+                                  ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                                  : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {entry.severity === 'crit' ? 'Critical' : 'Warning'}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                                isActive
+                                  ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                                  : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {isActive && (
+                                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse-dot" />
+                              )}
+                              {isActive ? 'Active' : 'Resolved'}
+                            </span>
+                            {(entry.occurrences ?? 1) > 1 && (
+                              <span
+                                className="font-mono-tabular rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300"
+                                title={`Triggered ${entry.occurrences} times within 6h cooldown`}
+                              >
+                                ×{entry.occurrences}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            {entry.detail}
+                          </p>
+                          <div className="font-mono-tabular mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-400">
+                            <span>Triggered: {formatAlertTimestamp(entry.firstSeenAt)}</span>
+                            {entry.resolvedAt && (
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                Resolved: {formatAlertTimestamp(entry.resolvedAt)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!entry.read && (
+                          <button
+                            type="button"
+                            onClick={() => onMarkAlertRead(entry.eventKey)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                          >
+                            <Check className="h-3 w-3" />
+                            Mark Read
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMarkAlertRead(entry.eventKey)
+                            onNavigateSection(entry.target)
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 hover:border-sky-400/50 hover:bg-sky-500/10 dark:border-white/10 dark:bg-white/[0.06] dark:text-sky-300"
+                        >
+                          {TARGET_LABEL[entry.target]}
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: Bot & Templates (Uncluttered Configuration Workspace) */}
+      {activeTab === 'settings' && (
+        <>
       {/* Status Overview Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="glass-panel rounded-3xl p-4 sm:p-5">
@@ -997,6 +1377,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ settings }
           </>
         )}
       </section>
+        </>
+      )}
     </div>
   )
 }

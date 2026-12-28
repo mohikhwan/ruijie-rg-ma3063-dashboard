@@ -53,20 +53,21 @@ interface SidebarProps {
   onLogout: () => void
   updateInfo?: DashboardUpdateInfo | null
   onOpenSystemUpdate?: () => void
+  unreadAlertsCount?: number
 }
 
 const NAV_ITEMS: {
   id: NavSection
   label: string
   icon: React.FC<{ className?: string }>
-  badgeKey?: 'servers' | 'cameras'
+  badgeKey?: 'servers' | 'cameras' | 'notifications'
 }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
   { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },
   { id: 'network', label: 'Network & Clients', icon: Network },
   { id: 'system', label: 'System & Logs', icon: Activity },
-  { id: 'notifications', label: 'Notifications', icon: Bell },
+  { id: 'notifications', label: 'Notifications', icon: Bell, badgeKey: 'notifications' },
   { id: 'settings', label: 'Connection', icon: Settings },
 ]
 
@@ -90,6 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   updateInfo,
   onOpenSystemUpdate,
+  unreadAlertsCount = 0,
 }) => {
   const hasUpdate = Boolean(updateInfo?.updateAvailable && updateInfo?.latestVersion)
   const baseRouter = routerUrl.replace(/\/+$/, '')
@@ -192,13 +194,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? `${onlineServers}/${totalServers}`
                 : item.badgeKey === 'cameras'
                   ? `${onlineCameras}/${totalCameras}`
-                  : null
+                  : item.badgeKey === 'notifications' && unreadAlertsCount > 0
+                    ? `${unreadAlertsCount}`
+                    : null
             const compactCount =
               item.badgeKey === 'servers'
                 ? totalServers
                 : item.badgeKey === 'cameras'
                   ? totalCameras
-                  : null
+                  : item.badgeKey === 'notifications'
+                    ? unreadAlertsCount
+                    : null
+            const isAlertBadge = item.badgeKey === 'notifications' && unreadAlertsCount > 0
 
             return (
               <button
@@ -238,7 +245,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
 
                 {isCollapsed && compactCount !== null && compactCount > 0 && (
-                  <span className="font-mono-tabular pointer-events-none absolute top-0.5 right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-sky-500 px-1 text-[8.5px] leading-none font-bold text-white shadow-xs">
+                  <span
+                    className={`font-mono-tabular pointer-events-none absolute top-0.5 right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[8.5px] leading-none font-bold text-white shadow-xs ${
+                      isAlertBadge ? 'bg-rose-500' : 'bg-sky-500'
+                    }`}
+                  >
                     {compactCount}
                   </span>
                 )}
@@ -246,9 +257,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {!isCollapsed && badgeText && (
                   <span
                     className={`font-mono-tabular rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                      isActive
-                        ? 'bg-sky-500/15 text-sky-700 dark:bg-sky-400/20 dark:text-sky-200'
-                        : 'bg-slate-200/70 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                      isAlertBadge
+                        ? 'bg-rose-500 text-white'
+                        : isActive
+                          ? 'bg-sky-500/15 text-sky-700 dark:bg-sky-400/20 dark:text-sky-200'
+                          : 'bg-slate-200/70 text-slate-600 dark:bg-white/10 dark:text-slate-300'
                     }`}
                   >
                     {badgeText}

@@ -4,21 +4,22 @@ import {
   AlertTriangle,
   Bell,
   Camera,
-  Check,
   ExternalLink,
   LogOut,
   Menu,
-  Monitor,
   Moon,
   Network,
   RefreshCw,
   Search,
   Server,
   Sun,
+  SunMoon,
   TerminalSquare,
   X,
 } from 'lucide-react'
 import { getClientDisplayName, resolveClientIcon } from '../utils/deviceIcons'
+import { formatAlertTimestamp } from '../utils/alertCenter'
+import type { NotificationHistoryEntry } from '../utils/alertCenter'
 import type {
   ArmMiniServer,
   DashboardSnapshot,
@@ -49,6 +50,11 @@ interface TopBarProps {
   onInspectCamera: (camera: IpCamera) => void
   onLogout: () => void
   username?: string
+  alertHistory: NotificationHistoryEntry[]
+  unreadAlertsCount: number
+  onMarkAlertRead: (eventKey: string) => void
+  onMarkAllAlertsRead: () => void
+  onOpenNotificationsTab: (tab: 'settings' | 'history') => void
 }
 
 const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
@@ -74,32 +80,12 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   },
   notifications: {
     title: 'Notifications & Alerts',
-    subtitle: '24/7 Telegram Bot, ntfy & Discord webhook alert monitor',
+    subtitle: 'Alert history, 24/7 bot monitor & customizable message templates',
   },
   settings: {
     title: 'Connection & Shortcuts',
     subtitle: 'Configure OpenWrt router API, refresh interval, and quick apps',
   },
-}
-
-const READ_ALERTS_KEY = 'ruijie_read_alerts_v1'
-
-function loadReadAlertIds(): string[] {
-  try {
-    const raw = localStorage.getItem(READ_ALERTS_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function saveReadAlertIds(ids: string[]): void {
-  try {
-    localStorage.setItem(READ_ALERTS_KEY, JSON.stringify(ids))
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -123,112 +109,22 @@ export const TopBar: React.FC<TopBarProps> = ({
   onInspectCamera,
   onLogout,
   username,
+  alertHistory,
+  unreadAlertsCount,
+  onMarkAlertRead,
+  onMarkAllAlertsRead,
+  onOpenNotificationsTab,
 }) => {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [alertsOpen, setAlertsOpen] = useState(false)
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false)
-  const [readAlertIds, setReadAlertIds] = useState<string[]>(() => loadReadAlertIds())
   const headerRef = useRef<HTMLElement>(null)
   const desktopSearchRef = useRef<HTMLInputElement>(null)
 
-  const activeAlerts = useMemo(() => {
-    const list: { id: string; title: string; detail: string; severity: 'warn' | 'crit'; target: NavSection }[] = []
-    if (snapshot.system.temperatureC >= 80) {
-      list.push({
-        id: 'router-temp',
-        title: `Router high temp (${snapshot.system.temperatureC}°C)`,
-        detail: snapshot.system.model,
-        severity: 'crit',
-        target: 'overview',
-      })
-    }
-    for (const s of snapshot.servers) {
-      if (s.status === 'offline') {
-        list.push({
-          id: `srv-off-${s.id}`,
-          title: `${s.name} is offline`,
-          detail: s.ip,
-          severity: 'crit',
-          target: 'servers',
-        })
-      } else if (s.tempC >= 75) {
-        list.push({
-          id: `srv-temp-${s.id}`,
-          title: `${s.name} hot (${s.tempC}°C)`,
-          detail: `${s.ip} · Check cooling`,
-          severity: 'warn',
-          target: 'servers',
-        })
-      }
-    }
-    for (const c of snapshot.cameras ?? []) {
-      if (c.status === 'offline') {
-        list.push({
-          id: `cam-off-${c.id}`,
-          title: `${c.name} is offline`,
-          detail: c.ip,
-          severity: 'crit',
-          target: 'cameras',
-        })
-      }
-    }
-    if (snapshot.ispHealth) {
-      if (snapshot.ispHealth.overallStatus === 'down') {
-        list.push({
-          id: 'isp-down',
-          title: 'ISP uplink unreachable (100% loss)',
-          detail: snapshot.isp.provider,
-          severity: 'crit',
-          target: 'network',
-        })
-      } else if (snapshot.ispHealth.packetLossPercent >= 20) {
-        list.push({
-          id: 'isp-loss',
-          title: `ISP packet loss ${snapshot.ispHealth.packetLossPercent}%`,
-          detail: `Avg ${snapshot.ispHealth.avgLatencyMs}ms · Jitter ${snapshot.ispHealth.avgJitterMs}ms`,
-          severity: 'warn',
-          target: 'network',
-        })
-      }
-    }
-    for (const cl of snapshot.clients ?? []) {
-      if (cl.active && cl.trusted === false) {
-        list.push({
-          id: `new-dev-${cl.mac}`,
-          title: `New / untrusted device: ${cl.hostname}`,
-          detail: `${cl.ip} · ${cl.mac}${cl.band ? ` · WiFi ${cl.band}` : ''}`,
-          severity: 'warn',
-          target: 'network',
-        })
-      }
-    }
-    return list
-  }, [snapshot])
-
-  // Drop read state for alerts that have resolved so future recurrences notify again
-  useEffect(() => {
-    const activeIds = new Set(activeAlerts.map((a) => a.id))
-    setReadAlertIds((prev) => {
-      const pruned = prev.filter((id) => activeIds.has(id))
-      if (pruned.length !== prev.length) {
-        saveReadAlertIds(pruned)
-        return pruned
-      }
-      return prev
-    })
-  }, [activeAlerts])
-
-  const unreadAlerts = useMemo(
-    () => activeAlerts.filter((a) => !readAlertIds.includes(a.id)),
-    [activeAlerts, readAlertIds]
+  const activeAlerts = useMemo(
+    () => alertHistory.filter((a) => a.status === 'active'),
+    [alertHistory]
   )
-
-  const markAllAlertsRead = () => {
-    const allIds = activeAlerts.map((a) => a.id)
-    setReadAlertIds(allIds)
-    saveReadAlertIds(allIds)
-  }
 
   const baseMeta = SECTION_META[section]
   const meta = {
@@ -246,14 +142,12 @@ export const TopBar: React.FC<TopBarProps> = ({
       if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
         setDropdownOpen(false)
         setAlertsOpen(false)
-        setThemeMenuOpen(false)
       }
     }
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDropdownOpen(false)
         setAlertsOpen(false)
-        setThemeMenuOpen(false)
         return
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -484,29 +378,28 @@ export const TopBar: React.FC<TopBarProps> = ({
               const nextOpen = !alertsOpen
               setAlertsOpen(nextOpen)
               setDropdownOpen(false)
-              setThemeMenuOpen(false)
-              if (nextOpen && activeAlerts.length > 0) {
-                markAllAlertsRead()
+              if (nextOpen && unreadAlertsCount > 0) {
+                onMarkAllAlertsRead()
               }
             }}
             title={
-              unreadAlerts.length > 0
-                ? `${unreadAlerts.length} unread alert(s)`
+              unreadAlertsCount > 0
+                ? `${unreadAlertsCount} unread alert(s)`
                 : activeAlerts.length > 0
                 ? `${activeAlerts.length} active alert(s) (read)`
                 : 'No active alerts'
             }
             className={`relative flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
-              unreadAlerts.length > 0
+              unreadAlertsCount > 0
                 ? 'border-amber-400/60 bg-amber-500/12 text-amber-600 dark:text-amber-400'
                 : 'border-slate-200/80 bg-white/70 text-slate-600 hover:bg-white hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300'
             }`}
             aria-label="System alerts"
           >
             <Bell className="h-3.5 w-3.5" />
-            {unreadAlerts.length > 0 && (
+            {unreadAlertsCount > 0 && (
               <span className="font-mono-tabular absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white">
-                {unreadAlerts.length}
+                {unreadAlertsCount}
               </span>
             )}
           </button>
@@ -522,86 +415,39 @@ export const TopBar: React.FC<TopBarProps> = ({
             <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-sky-500' : ''}`} />
           </button>
 
-          {/* Theme Switcher (Light / Dark / Auto) */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setThemeMenuOpen((o) => !o)
-                setAlertsOpen(false)
-                setDropdownOpen(false)
-              }}
-              title={
-                themeMode === 'auto'
-                  ? `Theme: Auto (${resolvedDark ? 'Dark' : 'Light'})`
-                  : `Theme: ${themeMode === 'dark' ? 'Dark' : 'Light'}`
-              }
-              className={`flex h-8 items-center justify-center gap-1 rounded-xl border px-2 transition-colors ${
-                themeMenuOpen
-                  ? 'border-sky-400/60 bg-sky-500/12 text-sky-600 dark:text-sky-400'
-                  : 'border-slate-200/80 bg-white/70 text-slate-600 hover:bg-white hover:text-amber-500 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10'
-              }`}
-              aria-label="Choose color theme"
-              aria-expanded={themeMenuOpen}
-            >
-              {themeMode === 'auto' ? (
-                <Monitor className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400" />
-              ) : themeMode === 'dark' ? (
-                <Moon className="h-3.5 w-3.5 text-indigo-400" />
-              ) : (
-                <Sun className="h-3.5 w-3.5 text-amber-500" />
-              )}
-              {themeMode === 'auto' && (
-                <span className="hidden text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 sm:inline">
-                  Auto
-                </span>
-              )}
-            </button>
-
-            {themeMenuOpen && (
-              <div className="glass-navbar absolute right-0 top-full z-40 mt-2 w-44 rounded-2xl bg-white/[0.98] p-1.5 shadow-2xl dark:bg-slate-900/[0.98]">
-                {(
-                  [
-                    { id: 'light', label: 'Light', sub: 'Crisp Light Glass', icon: Sun },
-                    { id: 'dark', label: 'Dark', sub: 'Deep Slate Glass', icon: Moon },
-                    {
-                      id: 'auto',
-                      label: 'Auto',
-                      sub: `System (${resolvedDark ? 'Dark' : 'Light'})`,
-                      icon: Monitor,
-                    },
-                  ] as const
-                ).map((opt) => {
-                  const OptIcon = opt.icon
-                  const selected = themeMode === opt.id
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        onChangeTheme(opt.id)
-                        setThemeMenuOpen(false)
-                      }}
-                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
-                        selected
-                          ? 'bg-sky-500/12 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300'
-                          : 'text-slate-700 hover:bg-slate-900/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <OptIcon className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          <span className="block font-semibold leading-tight">{opt.label}</span>
-                          <span className="block text-[10px] text-slate-400">{opt.sub}</span>
-                        </span>
-                      </span>
-                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-sky-500" />}
-                    </button>
-                  )
-                })}
-              </div>
+          {/* Theme Switcher (Direct 1-Click Cycle: Light → Dark → Auto) */}
+          <button
+            type="button"
+            onClick={() => {
+              const nextMode: ThemeMode =
+                themeMode === 'light' ? 'dark' : themeMode === 'dark' ? 'auto' : 'light'
+              onChangeTheme(nextMode)
+              setAlertsOpen(false)
+              setDropdownOpen(false)
+            }}
+            title={
+              themeMode === 'auto'
+                ? `Theme: Auto (${resolvedDark ? 'Dark' : 'Light'}) — click for Light`
+                : themeMode === 'light'
+                  ? 'Theme: Light — click for Dark'
+                  : 'Theme: Dark — click for Auto'
+            }
+            className="flex h-8 items-center justify-center gap-1 rounded-xl border border-slate-200/80 bg-white/70 px-2 text-slate-600 transition-colors hover:bg-white hover:text-amber-500 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10"
+            aria-label="Switch color theme"
+          >
+            {themeMode === 'auto' ? (
+              <SunMoon className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400" />
+            ) : themeMode === 'dark' ? (
+              <Moon className="h-3.5 w-3.5 text-indigo-400" />
+            ) : (
+              <Sun className="h-3.5 w-3.5 text-amber-500" />
             )}
-          </div>
+            {themeMode === 'auto' && (
+              <span className="hidden text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 sm:inline">
+                Auto
+              </span>
+            )}
+          </button>
 
           {/* GitHub Repository Link */}
           <a
@@ -672,12 +518,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => {
-                onSelectSection('notifications')
+                onOpenNotificationsTab('settings')
                 setAlertsOpen(false)
               }}
               className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
             >
-              Configure Alerts
+              Bot Settings
             </button>
           </div>
           {activeAlerts.length === 0 ? (
@@ -685,12 +531,13 @@ export const TopBar: React.FC<TopBarProps> = ({
               All router sensors, mini servers, and IP cameras look healthy.
             </p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="max-h-64 space-y-1.5 overflow-y-auto">
               {activeAlerts.map((a) => (
                 <button
-                  key={a.id}
+                  key={a.eventKey}
                   type="button"
                   onClick={() => {
+                    onMarkAlertRead(a.eventKey)
                     onSelectSection(a.target)
                     setAlertsOpen(false)
                   }}
@@ -701,14 +548,33 @@ export const TopBar: React.FC<TopBarProps> = ({
                       a.severity === 'crit' ? 'text-rose-500' : 'text-amber-500'
                     }`}
                   />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="font-semibold text-slate-800 dark:text-slate-100">{a.title}</div>
-                    <div className="text-[11px] text-slate-400">{a.detail}</div>
+                    <div className="truncate text-[11px] text-slate-400">{a.detail}</div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      {formatAlertTimestamp(a.firstSeenAt)}
+                    </div>
                   </div>
                 </button>
               ))}
             </div>
           )}
+
+          <div className="mt-2.5 flex items-center justify-between border-t border-slate-200/70 pt-2 px-1 dark:border-white/10">
+            <span className="text-[10.5px] text-slate-400">
+              {alertHistory.length} event{alertHistory.length === 1 ? '' : 's'} logged
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenNotificationsTab('history')
+                setAlertsOpen(false)
+              }}
+              className="text-[11px] font-semibold text-sky-600 hover:underline dark:text-sky-400"
+            >
+              View Alert History →
+            </button>
+          </div>
         </div>
       )}
 

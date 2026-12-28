@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ArmMiniServer,
   ClientBlockMode,
@@ -48,6 +48,14 @@ import {
 } from './services/api'
 import type { SaveDeviceMetaPayload } from './services/api'
 import { generateFallbackSnapshot } from './services/mockData'
+import {
+  ALERT_HISTORY_STORAGE_KEY,
+  deriveActiveAlerts,
+  loadAlertHistory,
+  reconcileAlertHistory,
+  saveAlertHistory,
+} from './utils/alertCenter'
+import type { NotificationHistoryEntry } from './utils/alertCenter'
 import { LoginView } from './components/LoginView'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -101,6 +109,10 @@ export const App: React.FC = () => {
   const [selectedCamera, setSelectedCamera] = useState<IpCamera | null>(null)
   const [editCameraRequest, setEditCameraRequest] = useState<IpCamera | null>(null)
   const [openAddCameraRequest, setOpenAddCameraRequest] = useState(false)
+  const [alertHistory, setAlertHistory] = useState<NotificationHistoryEntry[]>(() =>
+    loadAlertHistory()
+  )
+  const [notificationsTab, setNotificationsTab] = useState<'settings' | 'history'>('settings')
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
@@ -179,6 +191,64 @@ export const App: React.FC = () => {
     }
   }, [darkMode, themeMode])
 
+  const unreadAlertsCount = useMemo(
+    () => alertHistory.filter((entry) => !entry.read).length,
+    [alertHistory]
+  )
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ALERT_HISTORY_STORAGE_KEY) {
+        setAlertHistory(loadAlertHistory())
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  const handleMarkAlertRead = useCallback((eventKey: string) => {
+    setAlertHistory((prev) => {
+      let changed = false
+      const next = prev.map((entry) => {
+        if (entry.eventKey === eventKey && !entry.read) {
+          changed = true
+          return { ...entry, read: true }
+        }
+        return entry
+      })
+      if (changed) saveAlertHistory(next)
+      return changed ? next : prev
+    })
+  }, [])
+
+  const handleMarkAllAlertsRead = useCallback(() => {
+    setAlertHistory((prev) => {
+      let changed = false
+      const next = prev.map((entry) => {
+        if (!entry.read) {
+          changed = true
+          return { ...entry, read: true }
+        }
+        return entry
+      })
+      if (changed) saveAlertHistory(next)
+      return changed ? next : prev
+    })
+  }, [])
+
+  const handleClearResolvedAlerts = useCallback(() => {
+    setAlertHistory((prev) => {
+      const next = prev.filter((entry) => entry.status === 'active')
+      if (next.length !== prev.length) saveAlertHistory(next)
+      return next.length !== prev.length ? next : prev
+    })
+  }, [])
+
+  const handleOpenNotificationsTab = useCallback((tab: 'settings' | 'history') => {
+    setNotificationsTab(tab)
+    setSection('notifications')
+  }, [])
+
   const showToast = useCallback((message: string) => {
     setToast(message)
     setTimeout(() => setToast((curr) => (curr === message ? null : curr)), 3200)
@@ -224,6 +294,12 @@ export const App: React.FC = () => {
     setLiveError(err)
 
     if (finalSnapshot.source === 'live') {
+      const liveAlerts = deriveActiveAlerts(finalSnapshot)
+      setAlertHistory((prev) => {
+        const next = reconcileAlertHistory(prev, liveAlerts)
+        if (next !== prev) saveAlertHistory(next)
+        return next
+      })
       setServers(finalSnapshot.servers)
       setCameras(finalSnapshot.cameras)
       const wan = finalSnapshot.interfaces.find((i) => i.id === 'wan') ?? finalSnapshot.interfaces[0]
@@ -800,6 +876,7 @@ export const App: React.FC = () => {
         onLogout={() => void handleLogout()}
         updateInfo={updateInfo}
         onOpenSystemUpdate={() => setSection('system')}
+        unreadAlertsCount={unreadAlertsCount}
       />
 
       <main
@@ -835,6 +912,11 @@ export const App: React.FC = () => {
             }}
             onLogout={() => void handleLogout()}
             username={authUser}
+            alertHistory={alertHistory}
+            unreadAlertsCount={unreadAlertsCount}
+            onMarkAlertRead={handleMarkAlertRead}
+            onMarkAllAlertsRead={handleMarkAllAlertsRead}
+            onOpenNotificationsTab={handleOpenNotificationsTab}
           />
 
           {section === 'overview' && (
@@ -960,7 +1042,20 @@ export const App: React.FC = () => {
               />
             )}
 
-            {section === 'notifications' && <NotificationsView settings={settings} />}
+            {section === 'notifications' && (
+              <NotificationsView
+                settings={settings}
+                activeTab={notificationsTab}
+                onTabChange={setNotificationsTab}
+                alertHistory={alertHistory}
+                unreadAlertsCount={unreadAlertsCount}
+                onMarkAlertRead={handleMarkAlertRead}
+                onMarkAllAlertsRead={handleMarkAllAlertsRead}
+                onClearResolvedAlerts={handleClearResolvedAlerts}
+                onNavigateSection={setSection}
+                searchQuery={searchQuery}
+              />
+            )}
 
             {section === 'settings' && (
               <SettingsView
