@@ -598,7 +598,14 @@ export interface TrafficHistoryResponse {
   clientAccounting: ClientAccountingMeta
 }
 
-export type ParentalCategoryId = 'social_video' | 'gaming_portals' | 'streaming' | 'adult_safe'
+export type BuiltinParentalCategoryId = 'social_video' | 'gaming_portals' | 'streaming' | 'adult_safe'
+export type ParentalCategoryId = BuiltinParentalCategoryId | string
+
+export interface ParentalCustomCategory {
+  id: string
+  label: string
+  domains: string[]
+}
 
 export interface ParentalClientSchedule {
   id: string
@@ -616,6 +623,8 @@ export interface ParentalConfig {
   blockedDomains: string[]
   enabledCategories: ParentalCategoryId[]
   domainBlockingEnabled: boolean
+  categoryOverrides?: Record<string, string[]>
+  customCategories?: ParentalCustomCategory[]
 }
 
 export interface ParentalClientRuntimeState {

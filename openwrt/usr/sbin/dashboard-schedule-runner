@@ -363,6 +363,23 @@ local function is_parental_rule_active(rule, now_ts, now_min, now_wday)
 	end
 end
 
+local function resolve_category_domains(cfg, cat_id)
+	if PARENTAL_CATEGORIES[cat_id] then
+		if type(cfg.categoryOverrides) == "table" and type(cfg.categoryOverrides[cat_id]) == "table" then
+			return cfg.categoryOverrides[cat_id]
+		end
+		return PARENTAL_CATEGORIES[cat_id]
+	end
+	if type(cfg.customCategories) == "table" then
+		for _, custom in ipairs(cfg.customCategories) do
+			if type(custom) == "table" and tostring(custom.id) == cat_id and type(custom.domains) == "table" then
+				return custom.domains
+			end
+		end
+	end
+	return nil
+end
+
 local function build_dnsmasq_blocklist(cfg)
 	if type(cfg) ~= "table" or cfg.domainBlockingEnabled ~= true then
 		return "# Ruijie Dashboard Parental Domain Blocklist (disabled)\n", 0
@@ -378,7 +395,7 @@ local function build_dnsmasq_blocklist(cfg)
 	end
 	if type(cfg.enabledCategories) == "table" then
 		for _, cat in ipairs(cfg.enabledCategories) do
-			local list = PARENTAL_CATEGORIES[tostring(cat)]
+			local list = resolve_category_domains(cfg, tostring(cat))
 			if type(list) == "table" then
 				for _, dom in ipairs(list) do add_domain(dom) end
 			end

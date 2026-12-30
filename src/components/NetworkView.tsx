@@ -1442,206 +1442,232 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       {/* TAB 2: ISP & WAN Traffic */}
       {networkTab === 'isp' && (
         <div className="space-y-4">
-          {/* ISP Health Monitor (Multi-Target Latency, Jitter, Loss & WAN Events) */}
-          {snapshot.ispHealth && (
-            <section className="glass-panel rounded-3xl p-5 sm:p-6">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                    <Globe className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                        ISP Health Monitor
-                      </h3>
+          {/* Top Row: Compact ISP Health Monitor + Real-Time WAN Traffic side-by-side */}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            {/* Compact ISP Health Monitor */}
+            {snapshot.ispHealth && (
+              <section className="glass-panel flex flex-col justify-between rounded-3xl p-4 sm:p-5 xl:col-span-6">
+                <div>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                        <Globe className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                            ISP Health Monitor
+                          </h3>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${
+                              snapshot.ispHealth.overallStatus === 'healthy'
+                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                : snapshot.ispHealth.overallStatus === 'degraded'
+                                ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                                : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {snapshot.ispHealth.overallStatus}
+                          </span>
+                        </div>
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {snapshot.isp.provider} ·{' '}
+                          <span className="font-mono-tabular">{snapshot.ispHealth.checkedAt}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono-tabular text-[11px]">
+                      <span className="rounded-lg bg-slate-900/[0.04] px-2 py-0.5 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
+                        Avg <strong>{snapshot.ispHealth.avgLatencyMs}ms</strong>
+                      </span>
+                      <span className="rounded-lg bg-slate-900/[0.04] px-2 py-0.5 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
+                        Jit <strong>{snapshot.ispHealth.avgJitterMs}ms</strong>
+                      </span>
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold capitalize ${
-                          snapshot.ispHealth.overallStatus === 'healthy'
+                        className={`rounded-lg px-2 py-0.5 font-semibold ${
+                          snapshot.ispHealth.packetLossPercent === 0
                             ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                            : snapshot.ispHealth.overallStatus === 'degraded'
-                            ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
                             : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
                         }`}
                       >
-                        {snapshot.ispHealth.overallStatus}
+                        Loss {snapshot.ispHealth.packetLossPercent}%
                       </span>
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {snapshot.isp.provider} · 24/7 cron &amp; live multi-target probe · Checked{' '}
-                      <span className="font-mono-tabular">{snapshot.ispHealth.checkedAt}</span>
+                  </div>
+
+                  {/* Compact 3-Probe Strip */}
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(snapshot.ispHealth.targets ?? []).map((t) => (
+                      <div key={t.id} className="glass-inset rounded-xl px-2.5 py-2">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                            {t.label}
+                          </span>
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              t.status === 'healthy'
+                                ? 'bg-emerald-500'
+                                : t.status === 'degraded'
+                                ? 'bg-amber-500'
+                                : 'bg-rose-500'
+                            }`}
+                          />
+                        </div>
+                        <div className="font-mono-tabular truncate text-[10px] text-slate-400">
+                          {t.host}
+                        </div>
+                        <div className="font-mono-tabular mt-1.5 flex items-center justify-between border-t border-slate-200/70 pt-1.5 text-[10.5px] dark:border-white/10">
+                          <span className="font-semibold text-slate-800 dark:text-slate-100" title="Average latency">
+                            {t.status === 'down' ? '—' : `${t.avgMs}ms`}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400" title="Jitter">
+                            {t.status === 'down' ? '—' : `±${t.jitterMs}ms`}
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              t.lossPercent === 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                            title="Packet loss"
+                          >
+                            {t.lossPercent}%
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Compact Latency Trend + WAN Events */}
+                <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                  <div className="glass-inset rounded-xl p-2.5 sm:col-span-7">
+                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200">
+                        <Activity className="h-3 w-3 text-sky-500" />
+                        Latency Trend
+                      </span>
+                      <span className="font-mono-tabular text-[10px] text-slate-400">
+                        {(snapshot.ispHealth.history ?? []).length} samples
+                      </span>
+                    </div>
+                    <Sparkline
+                      values={(snapshot.ispHealth.history ?? []).map((p) => p.avgMs)}
+                      color={snapshot.ispHealth.overallStatus === 'healthy' ? '#0ea5e9' : '#f59e0b'}
+                      height={42}
+                    />
+                  </div>
+
+                  <div className="glass-inset rounded-xl p-2.5 sm:col-span-5">
+                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200">
+                        <Clock className="h-3 w-3 text-indigo-500" />
+                        WAN Events
+                      </span>
+                      <span className="font-mono-tabular text-[10px] text-slate-400">
+                        {(snapshot.ispHealth.wanEvents ?? []).length}
+                      </span>
+                    </div>
+                    <div className="max-h-[52px] space-y-1 overflow-y-auto pr-0.5 text-[10.5px]">
+                      {(snapshot.ispHealth.wanEvents ?? []).length === 0 ? (
+                        <p className="text-slate-400">No WAN interruptions.</p>
+                      ) : (
+                        (snapshot.ispHealth.wanEvents ?? []).slice(0, 4).map((ev, idx) => (
+                          <div key={`${ev.time}-${idx}`} className="flex items-center justify-between gap-1.5">
+                            <span className="flex min-w-0 items-center gap-1">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  ev.event === 'up'
+                                    ? 'bg-emerald-500'
+                                    : ev.event === 'down'
+                                    ? 'bg-rose-500'
+                                    : 'bg-sky-500'
+                                }`}
+                              />
+                              <span className="truncate text-slate-700 dark:text-slate-200">{ev.detail}</span>
+                            </span>
+                            <span className="font-mono-tabular shrink-0 text-[9.5px] text-slate-400">
+                              {ev.time.slice(-8)}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* Live Aggregate WAN Chart */}
+            <section
+              className={`glass-panel flex flex-col justify-between rounded-3xl p-4 sm:p-5 ${
+                snapshot.ispHealth ? 'xl:col-span-6' : 'xl:col-span-12'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+                    <Activity className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                      Real-Time WAN Traffic
+                    </h3>
+                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      Router{' '}
+                      <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                        {formatShortUptime(snapshot.system.uptimeSeconds)}
+                      </span>
+                      {wanIface && (
+                        <>
+                          {' '}· WAN{' '}
+                          <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                            {formatShortUptime(wanIface.uptimeSeconds)}
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-xs">
-                  <span className="rounded-xl bg-slate-900/[0.04] px-2.5 py-1 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
-                    Avg <strong>{snapshot.ispHealth.avgLatencyMs} ms</strong>
+                <div className="flex flex-wrap items-center gap-1.5 font-mono-tabular text-[11px]">
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-sky-500/10 px-2 py-0.5 font-semibold text-sky-600 dark:text-sky-400">
+                    <ArrowDown className="h-3 w-3" />
+                    {formatMbps(wanIface?.rxMbps ?? 0)}
                   </span>
-                  <span className="rounded-xl bg-slate-900/[0.04] px-2.5 py-1 text-slate-700 dark:bg-white/[0.06] dark:text-slate-200">
-                    Jitter <strong>{snapshot.ispHealth.avgJitterMs} ms</strong>
-                  </span>
-                  <span
-                    className={`rounded-xl px-2.5 py-1 font-semibold ${
-                      snapshot.ispHealth.packetLossPercent === 0
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
-                    }`}
-                  >
-                    Loss {snapshot.ispHealth.packetLossPercent}%
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/10 px-2 py-0.5 font-semibold text-indigo-600 dark:text-indigo-400">
+                    <ArrowUp className="h-3 w-3" />
+                    {formatMbps(wanIface?.txMbps ?? 0)}
                   </span>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                {(snapshot.ispHealth.targets ?? []).map((t) => (
-                  <div key={t.id} className="glass-inset rounded-2xl p-3.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                          {t.label}
-                        </div>
-                        <div className="font-mono-tabular text-[11px] text-slate-400">{t.host}</div>
-                      </div>
-                      <span
-                        className={`h-2.5 w-2.5 rounded-full ${
-                          t.status === 'healthy'
-                            ? 'bg-emerald-500'
-                            : t.status === 'degraded'
-                            ? 'bg-amber-500'
-                            : 'bg-rose-500'
-                        }`}
-                      />
-                    </div>
-                    <div className="mt-3 grid grid-cols-3 divide-x divide-slate-200/70 border-t border-slate-200/70 pt-2 text-center font-mono-tabular dark:divide-white/10 dark:border-white/10">
-                      <div>
-                        <div className="text-[10px] text-slate-400">Avg</div>
-                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                          {t.status === 'down' ? '—' : `${t.avgMs}ms`}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400">Jitter</div>
-                        <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                          {t.status === 'down' ? '—' : `${t.jitterMs}ms`}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400">Loss</div>
-                        <div
-                          className={`text-xs font-semibold ${
-                            t.lossPercent === 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {t.lossPercent}%
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
-                {/* Latency Trend */}
-                <div className="glass-inset rounded-2xl p-3.5 lg:col-span-6">
-                  <div className="mb-2 flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
-                      <Activity className="h-3.5 w-3.5 text-sky-500" />
-                      ISP Latency Trend
+              <div className="mt-3 flex flex-1 flex-col justify-end">
+                <DualThroughputChart
+                  rxValues={history.map((h) => h.rxMbps)}
+                  txValues={history.map((h) => h.txMbps)}
+                  height={148}
+                />
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2 text-[10.5px] text-slate-500 dark:border-white/10 dark:text-slate-400">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex items-center gap-1 font-medium text-sky-600 dark:text-sky-400">
+                      <span className="h-2 w-2 rounded-full bg-sky-500" />
+                      Download (Rx)
                     </span>
-                    <span className="font-mono-tabular text-[11px] text-slate-400">
-                      {(snapshot.ispHealth.history ?? []).length} samples
+                    <span className="inline-flex items-center gap-1 font-medium text-indigo-600 dark:text-indigo-400">
+                      <span className="h-2 w-2 rounded-full bg-indigo-500" />
+                      Upload (Tx)
                     </span>
                   </div>
-                  <Sparkline
-                    values={(snapshot.ispHealth.history ?? []).map((p) => p.avgMs)}
-                    color={snapshot.ispHealth.overallStatus === 'healthy' ? '#0ea5e9' : '#f59e0b'}
-                    height={52}
-                  />
-                </div>
-
-                {/* WAN Outage / Reconnect Log */}
-                <div className="glass-inset rounded-2xl p-3.5 lg:col-span-6">
-                  <div className="mb-2 flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
-                      <Clock className="h-3.5 w-3.5 text-indigo-500" />
-                      WAN Link Event History
-                    </span>
-                    <span className="font-mono-tabular text-[11px] text-slate-400">
-                      {(snapshot.ispHealth.wanEvents ?? []).length} events
-                    </span>
-                  </div>
-                  <div className="max-h-[82px] space-y-1.5 overflow-y-auto pr-1 text-[11px]">
-                    {(snapshot.ispHealth.wanEvents ?? []).length === 0 ? (
-                      <p className="text-slate-400">No WAN interruptions recorded.</p>
-                    ) : (
-                      (snapshot.ispHealth.wanEvents ?? []).slice(0, 6).map((ev, idx) => (
-                        <div key={`${ev.time}-${idx}`} className="flex items-center justify-between gap-2">
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                ev.event === 'up'
-                                  ? 'bg-emerald-500'
-                                  : ev.event === 'down'
-                                  ? 'bg-rose-500'
-                                  : 'bg-sky-500'
-                              }`}
-                            />
-                            <span className="truncate text-slate-700 dark:text-slate-200">{ev.detail}</span>
-                          </span>
-                          <span className="font-mono-tabular shrink-0 text-[10px] text-slate-400">
-                            {ev.time}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                  <span className="font-mono-tabular text-[10px]">
+                    Peak ↓ {formatMbps(Math.max(0, ...history.map((h) => h.rxMbps)))} · ↑{' '}
+                    {formatMbps(Math.max(0, ...history.map((h) => h.txMbps)))}
+                  </span>
                 </div>
               </div>
             </section>
-          )}
-
-          {/* Live Aggregate WAN Chart */}
-          <section className="glass-panel rounded-3xl p-5 sm:p-6">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Real-Time WAN Traffic
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Router Up{' '}
-                  <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
-                    {formatShortUptime(snapshot.system.uptimeSeconds)}
-                  </span>
-                  {wanIface && (
-                    <>
-                      {' '}· WAN Up{' '}
-                      <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
-                        {formatShortUptime(wanIface.uptimeSeconds)}
-                      </span>
-                    </>
-                  )}
-                </p>
-              </div>
-              <div className="flex items-center gap-4 text-xs">
-                <span className="flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-400">
-                  <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
-                  Download (Rx)
-                </span>
-                <span className="flex items-center gap-1.5 font-medium text-indigo-600 dark:text-indigo-400">
-                  <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
-                  Upload (Tx)
-                </span>
-              </div>
-            </div>
-            <DualThroughputChart
-              rxValues={history.map((h) => h.rxMbps)}
-              txValues={history.map((h) => h.txMbps)}
-              height={165}
-            />
-          </section>
+          </div>
 
           {/* WAN Bandwidth History, ISP FUP Quota & Per-Client Bandwidth Usage */}
           <TrafficHistoryCard settings={settings} searchQuery={searchQuery} />
@@ -2745,17 +2771,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                             <span className="max-w-[175px] truncate font-semibold text-slate-800 dark:text-slate-100">
                               {displayName}
                             </span>
-                            {onSaveDeviceMeta && (
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(client)}
-                                title="Rename device & set icon"
-                                aria-label={`Rename ${displayName}`}
-                                className="rounded-md p-0.5 text-slate-400 opacity-70 transition-all hover:bg-slate-900/5 hover:text-sky-600 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 dark:hover:bg-white/10 dark:hover:text-sky-400"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                            )}
                             {client.isCurrentAdmin && (
                               <span className="inline-flex shrink-0 items-center rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
                                 This Device

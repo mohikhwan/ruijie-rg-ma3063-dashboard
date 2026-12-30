@@ -297,6 +297,23 @@ function PARENTAL.normalize_mac(raw)
 	)
 end
 
+function PARENTAL.resolve_category_domains(cfg, cat_id)
+	if PARENTAL.CATEGORIES[cat_id] then
+		if type(cfg.categoryOverrides) == "table" and type(cfg.categoryOverrides[cat_id]) == "table" then
+			return cfg.categoryOverrides[cat_id]
+		end
+		return PARENTAL.CATEGORIES[cat_id]
+	end
+	if type(cfg.customCategories) == "table" then
+		for _, custom in ipairs(cfg.customCategories) do
+			if type(custom) == "table" and tostring(custom.id) == cat_id and type(custom.domains) == "table" then
+				return custom.domains
+			end
+		end
+	end
+	return nil
+end
+
 function PARENTAL.validate(raw)
 	if type(raw) ~= "table" then return nil, "Invalid parental config JSON" end
 	local rules = {}
@@ -360,24 +377,105 @@ function PARENTAL.validate(raw)
 	end
 	table.sort(domains)
 
+	local overrides = {}
+	local has_overrides = false
+	if type(raw.categoryOverrides) == "table" then
+		for cat_id, dom_list in pairs(raw.categoryOverrides) do
+			local cid = tostring(cat_id)
+			if PARENTAL.CATEGORIES[cid] and type(dom_list) == "table" then
+				local clean_list = {}
+				local seen_c = {}
+				for _, dom_raw in ipairs(dom_list) do
+					local d = PARENTAL.sanitize_domain(dom_raw)
+					if not d then
+						return nil, "Invalid domain in category " .. cid .. ": " .. tostring(dom_raw)
+					end
+					if not seen_c[d] then
+						seen_c[d] = true
+						clean_list[#clean_list + 1] = d
+					end
+				end
+				if #clean_list > 80 then
+					return nil, "Category " .. cid .. " is limited to 80 domains"
+				end
+				table.sort(clean_list)
+				overrides[cid] = clean_list
+				has_overrides = true
+			end
+		end
+	end
+
+	local custom_cats = {}
+	local custom_cat_map = {}
+	if type(raw.customCategories) == "table" then
+		for idx, item in ipairs(raw.customCategories) do
+			if type(item) ~= "table" then
+				return nil, "Invalid custom category at index " .. tostring(idx)
+			end
+			local cid = string.lower(trim(tostring(item.id or ""))):gsub("[^a-z0-9_%-]", "")
+			if #cid < 2 or #cid > 36 or PARENTAL.CATEGORIES[cid] or custom_cat_map[cid] then
+				cid = "custom_" .. tostring(os.time()) .. "_" .. tostring(idx)
+			end
+			local clabel = trim(tostring(item.label or "")):gsub("[%c]", " ")
+			if #clabel > 40 then clabel = clabel:sub(1, 40) end
+			if clabel == "" then
+				return nil, "Custom category #" .. tostring(idx) .. " requires a name"
+			end
+			local cdoms = {}
+			local seen_cd = {}
+			if type(item.domains) == "table" then
+				for _, dom_raw in ipairs(item.domains) do
+					local d = PARENTAL.sanitize_domain(dom_raw)
+					if not d then
+						return nil, "Invalid domain in custom category " .. clabel .. ": " .. tostring(dom_raw)
+					end
+					if not seen_cd[d] then
+						seen_cd[d] = true
+						cdoms[#cdoms + 1] = d
+					end
+				end
+			end
+			if #cdoms > 80 then
+				return nil, "Custom category " .. clabel .. " is limited to 80 domains"
+			end
+			table.sort(cdoms)
+			custom_cat_map[cid] = true
+			custom_cats[#custom_cats + 1] = {
+				id = cid,
+				label = clabel,
+				domains = cdoms,
+			}
+		end
+	end
+	if #custom_cats > 16 then
+		return nil, "Custom categories are limited to 16 groups"
+	end
+
 	local cats = {}
 	local seen_cat = {}
 	if type(raw.enabledCategories) == "table" then
 		for _, c in ipairs(raw.enabledCategories) do
 			local cs = tostring(c)
-			if PARENTAL.CATEGORIES[cs] and not seen_cat[cs] then
+			if (PARENTAL.CATEGORIES[cs] or custom_cat_map[cs]) and not seen_cat[cs] then
 				seen_cat[cs] = true
 				cats[#cats + 1] = cs
 			end
 		end
 	end
 
-	return {
+	local result = {
 		clientSchedules = rules,
 		blockedDomains = domains,
 		enabledCategories = cats,
 		domainBlockingEnabled = (raw.domainBlockingEnabled == true),
-	}, nil
+	}
+	if has_overrides then
+		result.categoryOverrides = overrides
+	end
+	if #custom_cats > 0 then
+		result.customCategories = custom_cats
+	end
+	return result, nil
 end
 
 function PARENTAL.evaluate_runtime(cfg)
@@ -444,7 +542,7 @@ function PARENTAL.evaluate_runtime(cfg)
 	local eff_count = 0
 	if cfg.domainBlockingEnabled then
 		for _, c in ipairs(cfg.enabledCategories or {}) do
-			for _, dom in ipairs(PARENTAL.CATEGORIES[c] or {}) do
+			for _, dom in ipairs(PARENTAL.resolve_category_domains(cfg, c) or {}) do
 				if not eff_seen[dom] then eff_seen[dom] = true; eff_count = eff_count + 1 end
 			end
 		end

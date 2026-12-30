@@ -4,15 +4,20 @@ import {
   AlertCircle,
   CalendarClock,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
+  FolderPlus,
   Globe,
   Moon,
   PauseCircle,
   Pencil,
   PlayCircle,
   Plus,
+  RotateCcw,
   Save,
   Shield,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react'
@@ -21,6 +26,7 @@ import type {
   ParentalCategoryId,
   ParentalClientSchedule,
   ParentalConfig,
+  ParentalCustomCategory,
   ParentalResponse,
 } from '../types/dashboard'
 import { PARENTAL_CATEGORY_PRESETS } from '../services/mockData'
@@ -79,9 +85,21 @@ function summarizeDays(days: number[]): string {
   const sorted = [...new Set(days)].sort((a, b) => a - b)
   if (sorted.length >= 7) return 'Every day'
   if (sorted.length === 5 && sorted.join(',') === '1,2,3,4,5') return 'Mon–Fri'
-  if (sorted.length === 5 && sorted.join(',') === '0,1,2,3,4') return 'Sun–Thu (School nights)'
+  if (sorted.length === 5 && sorted.join(',') === '0,1,2,3,4') return 'Sun–Thu'
   if (sorted.length === 2 && sorted.join(',') === '0,6') return 'Weekends'
   return sorted.map((d) => WEEKDAYS[d]?.short ?? String(d)).join(', ')
+}
+
+const SCHEDULES_PER_PAGE = 5
+
+interface CategoryModalDraft {
+  mode: 'builtin' | 'custom-edit' | 'custom-new'
+  id: string
+  label: string
+  description?: string
+  domains: string[]
+  defaultDomains?: string[]
+  domainInput: string
 }
 
 function isOvernightWindow(startTime: string, endTime: string): boolean {
@@ -127,6 +145,55 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
   const [domainError, setDomainError] = useState<string | null>(null)
   const [modalDraft, setModalDraft] = useState<ScheduleModalDraft | null>(null)
   const [modalError, setModalError] = useState<string | null>(null)
+  const [schedulePage, setSchedulePage] = useState(1)
+  const [categoryModal, setCategoryModal] = useState<CategoryModalDraft | null>(null)
+  const [categoryModalError, setCategoryModalError] = useState<string | null>(null)
+
+  const totalSchedulePages = Math.max(
+    1,
+    Math.ceil(config.clientSchedules.length / SCHEDULES_PER_PAGE)
+  )
+
+  useEffect(() => {
+    if (schedulePage > totalSchedulePages) {
+      setSchedulePage(totalSchedulePages)
+    }
+  }, [schedulePage, totalSchedulePages])
+
+  const paginatedSchedules = useMemo(() => {
+    const start = (schedulePage - 1) * SCHEDULES_PER_PAGE
+    return config.clientSchedules.slice(start, start + SCHEDULES_PER_PAGE)
+  }, [config.clientSchedules, schedulePage])
+
+  const resolvedCategories = useMemo(() => {
+    const builtins = PARENTAL_CATEGORY_PRESETS.map((preset) => {
+      const override = config.categoryOverrides?.[preset.id]
+      const domains = Array.isArray(override) ? override : preset.domains
+      const isCustomized =
+        Array.isArray(override) &&
+        (override.length !== preset.domains.length ||
+          override.some((d, i) => d !== [...preset.domains].sort()[i]))
+      return {
+        id: preset.id,
+        label: preset.label,
+        description: preset.description,
+        domains,
+        defaultDomains: preset.domains,
+        isBuiltin: true,
+        isCustomized,
+      }
+    })
+    const customs = (config.customCategories ?? []).map((cat) => ({
+      id: cat.id,
+      label: cat.label,
+      description: 'Custom domain group',
+      domains: cat.domains,
+      defaultDomains: undefined as string[] | undefined,
+      isBuiltin: false,
+      isCustomized: false,
+    }))
+    return [...builtins, ...customs]
+  }, [config.categoryOverrides, config.customCategories])
 
   // Open schedule modal when triggered from a Connected Clients row action
   useEffect(() => {
@@ -161,13 +228,16 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
   }, [externalModalRequest, config.clientSchedules, onClearExternalRequest])
 
   useEffect(() => {
-    if (!modalDraft) return
+    if (!modalDraft && !categoryModal) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) setModalDraft(null)
+      if (e.key === 'Escape' && !busy) {
+        if (categoryModal) setCategoryModal(null)
+        else if (modalDraft) setModalDraft(null)
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [modalDraft, busy])
+  }, [modalDraft, categoryModal, busy])
 
   const clientByMac = useMemo(() => {
     const map = new Map<string, DhcpClient>()
@@ -250,7 +320,12 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
         ]
 
     const ok = await onSaveConfig({ ...config, clientSchedules: nextSchedules })
-    if (ok) setModalDraft(null)
+    if (ok) {
+      if (!modalDraft.editingId) {
+        setSchedulePage(Math.max(1, Math.ceil(nextSchedules.length / SCHEDULES_PER_PAGE)))
+      }
+      setModalDraft(null)
+    }
   }
 
   const handleToggleRuleEnabled = async (ruleId: string) => {
@@ -309,6 +384,160 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
   const handleRemoveDomain = async (domain: string) => {
     const nextDomains = config.blockedDomains.filter((d) => d !== domain)
     await onSaveConfig({ ...config, blockedDomains: nextDomains })
+  }
+
+  const openEditCategoryModal = (cat: (typeof resolvedCategories)[number]) => {
+    setCategoryModalError(null)
+    setCategoryModal({
+      mode: cat.isBuiltin ? 'builtin' : 'custom-edit',
+      id: cat.id,
+      label: cat.label,
+      description: cat.description,
+      domains: [...cat.domains],
+      defaultDomains: cat.defaultDomains,
+      domainInput: '',
+    })
+  }
+
+  const openNewCategoryModal = () => {
+    setCategoryModalError(null)
+    setCategoryModal({
+      mode: 'custom-new',
+      id: '',
+      label: '',
+      description: 'Custom domain group',
+      domains: [],
+      domainInput: '',
+    })
+  }
+
+  const handleAddCategoryModalDomains = () => {
+    if (!categoryModal) return
+    const tokens = categoryModal.domainInput
+      .split(/[\s,;]+/)
+      .map((t) => normalizeDomainInput(t))
+      .filter(Boolean)
+    if (tokens.length === 0) return
+
+    const invalid = tokens.filter((t) => !isValidDomain(t))
+    if (invalid.length > 0) {
+      setCategoryModalError(`Invalid domain(s): ${invalid.slice(0, 3).join(', ')}`)
+      return
+    }
+    const merged = Array.from(new Set([...categoryModal.domains, ...tokens])).sort()
+    if (merged.length > 80) {
+      setCategoryModalError('Each category is limited to 80 domains.')
+      return
+    }
+    setCategoryModalError(null)
+    setCategoryModal({ ...categoryModal, domains: merged, domainInput: '' })
+  }
+
+  const handleSaveCategoryModal = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!categoryModal) return
+
+    // Include any pending text typed into the domain input box
+    let finalDomains = [...categoryModal.domains]
+    if (categoryModal.domainInput.trim()) {
+      const tokens = categoryModal.domainInput
+        .split(/[\s,;]+/)
+        .map((t) => normalizeDomainInput(t))
+        .filter(Boolean)
+      const invalid = tokens.filter((t) => !isValidDomain(t))
+      if (invalid.length > 0) {
+        setCategoryModalError(`Invalid domain(s): ${invalid.slice(0, 3).join(', ')}`)
+        return
+      }
+      finalDomains = Array.from(new Set([...finalDomains, ...tokens])).sort()
+    }
+    if (finalDomains.length === 0) {
+      setCategoryModalError('Add at least one valid domain to this category.')
+      return
+    }
+    if (finalDomains.length > 80) {
+      setCategoryModalError('Each category is limited to 80 domains.')
+      return
+    }
+
+    if (categoryModal.mode === 'builtin') {
+      const defaultSorted = [...(categoryModal.defaultDomains ?? [])].sort()
+      const matchesDefault =
+        finalDomains.length === defaultSorted.length &&
+        finalDomains.every((d, i) => d === defaultSorted[i])
+      const nextOverrides = { ...(config.categoryOverrides ?? {}) }
+      if (matchesDefault) {
+        delete nextOverrides[categoryModal.id]
+      } else {
+        nextOverrides[categoryModal.id] = finalDomains
+      }
+      const ok = await onSaveConfig({
+        ...config,
+        categoryOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+      })
+      if (ok) setCategoryModal(null)
+      return
+    }
+
+    const label = categoryModal.label.trim()
+    if (!label) {
+      setCategoryModalError('Enter a name for this custom category.')
+      return
+    }
+
+    const existingCustoms = config.customCategories ?? []
+    let nextCustoms: ParentalCustomCategory[]
+    let nextEnabled = [...config.enabledCategories]
+    if (categoryModal.mode === 'custom-edit') {
+      nextCustoms = existingCustoms.map((c) =>
+        c.id === categoryModal.id ? { ...c, label, domains: finalDomains } : c
+      )
+    } else {
+      if (existingCustoms.length >= 16) {
+        setCategoryModalError('Custom categories are limited to 16 groups.')
+        return
+      }
+      const slug = label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 20)
+      const newId = `custom_${slug || 'group'}_${Date.now().toString(36).slice(-4)}`
+      nextCustoms = [...existingCustoms, { id: newId, label, domains: finalDomains }]
+      if (!nextEnabled.includes(newId)) nextEnabled.push(newId)
+    }
+
+    const ok = await onSaveConfig({
+      ...config,
+      customCategories: nextCustoms,
+      enabledCategories: nextEnabled,
+      domainBlockingEnabled:
+        categoryModal.mode === 'custom-new' ? true : config.domainBlockingEnabled,
+    })
+    if (ok) setCategoryModal(null)
+  }
+
+  const handleResetBuiltinCategory = async () => {
+    if (!categoryModal || categoryModal.mode !== 'builtin') return
+    const nextOverrides = { ...(config.categoryOverrides ?? {}) }
+    delete nextOverrides[categoryModal.id]
+    const ok = await onSaveConfig({
+      ...config,
+      categoryOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+    })
+    if (ok) setCategoryModal(null)
+  }
+
+  const handleDeleteCustomCategory = async () => {
+    if (!categoryModal || categoryModal.mode !== 'custom-edit') return
+    const nextCustoms = (config.customCategories ?? []).filter((c) => c.id !== categoryModal.id)
+    const nextEnabled = config.enabledCategories.filter((id) => id !== categoryModal.id)
+    const ok = await onSaveConfig({
+      ...config,
+      customCategories: nextCustoms.length > 0 ? nextCustoms : undefined,
+      enabledCategories: nextEnabled,
+    })
+    if (ok) setCategoryModal(null)
   }
 
   const activeBlockedCount = parental.activeBlockedMacs.length
@@ -390,64 +619,71 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
       {/* Main Split Grid: Per-Client Bedtime Schedules + Global Domain Blocklist */}
       <div className="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Left: Per-Client Bedtime / Study Rules */}
-        <div className="glass-inset rounded-2xl p-4 xl:col-span-7">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
-                Per-Client Internet Schedules ({config.clientSchedules.length})
-              </h4>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Blocks WAN forwarding during scheduled windows while preserving LAN &amp; manual blocks
-              </p>
+        <div className="glass-inset flex flex-col justify-between rounded-2xl p-4 xl:col-span-7">
+          <div>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Per-Client Internet Schedules ({config.clientSchedules.length})
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Blocks WAN forwarding during scheduled windows while preserving LAN &amp; manual blocks
+                </p>
+              </div>
+              {config.clientSchedules.length > SCHEDULES_PER_PAGE && (
+                <span className="font-mono-tabular rounded-lg bg-slate-900/[0.05] px-2 py-0.5 text-[10.5px] font-medium text-slate-500 dark:bg-white/[0.07] dark:text-slate-400">
+                  Page {schedulePage}/{totalSchedulePages}
+                </span>
+              )}
             </div>
-          </div>
 
-          {config.clientSchedules.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200/80 px-5 py-9 text-center dark:border-white/10">
-              <Moon className="h-7 w-7 text-violet-400" />
-              <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                No per-client bedtime schedules configured
-              </p>
-              <p className="mt-1 max-w-sm text-[11px] text-slate-400">
-                Click <strong>Add Schedule</strong> or use a device&apos;s action menu (⋯) above to
-                set recurring bedtime or study windows.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {config.clientSchedules.map((rule) => {
-                const upper = rule.mac.toUpperCase()
-                const matchedClient = clientByMac.get(upper)
-                const DeviceIcon = resolveClientIcon({
-                  hostname: matchedClient?.hostname || rule.label,
-                  alias: matchedClient?.alias,
-                  icon: matchedClient?.icon,
-                })
-                const deviceTitle = matchedClient ? getClientDisplayName(matchedClient) : rule.mac
-                const rt = clientStates[upper]
-                const isRuleActive = Boolean(rt?.activeRuleIds?.includes(rule.id))
-                const isOverrideActive =
-                  Boolean(rt?.overrideActive) && (rt?.overrideUntil ?? 0) > parental.serverTimestamp
-                const overnight = isOvernightWindow(rule.startTime, rule.endTime)
+            {config.clientSchedules.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200/80 px-5 py-9 text-center dark:border-white/10">
+                <Moon className="h-7 w-7 text-violet-400" />
+                <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  No per-client bedtime schedules configured
+                </p>
+                <p className="mt-1 max-w-sm text-[11px] text-slate-400">
+                  Click <strong>Add Schedule</strong> or use a device&apos;s action menu (⋯) above to
+                  set recurring bedtime or study windows.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {paginatedSchedules.map((rule) => {
+                  const upper = rule.mac.toUpperCase()
+                  const matchedClient = clientByMac.get(upper)
+                  const DeviceIcon = resolveClientIcon({
+                    hostname: matchedClient?.hostname || rule.label,
+                    alias: matchedClient?.alias,
+                    icon: matchedClient?.icon,
+                  })
+                  const matchedName = matchedClient ? getClientDisplayName(matchedClient) : null
+                  const hasDistinctName = Boolean(matchedName && matchedName.toUpperCase() !== upper)
+                  const rt = clientStates[upper]
+                  const isRuleActive = Boolean(rt?.activeRuleIds?.includes(rule.id))
+                  const isOverrideActive =
+                    Boolean(rt?.overrideActive) && (rt?.overrideUntil ?? 0) > parental.serverTimestamp
+                  const overnight = isOvernightWindow(rule.startTime, rule.endTime)
 
-                return (
-                  <div
-                    key={rule.id}
-                    className={`rounded-2xl border p-3.5 transition-all ${
-                      !rule.enabled
-                        ? 'border-slate-200/60 bg-white/40 opacity-65 dark:border-white/[0.06] dark:bg-white/[0.02]'
-                        : isRuleActive
-                          ? 'border-violet-400/50 bg-violet-500/[0.07] dark:border-violet-400/35 dark:bg-violet-500/[0.10]'
-                          : 'border-slate-200/80 bg-white/75 dark:border-white/10 dark:bg-white/[0.04]'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2.5">
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
-                          <DeviceIcon className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                  return (
+                    <div
+                      key={rule.id}
+                      className={`rounded-2xl border px-3 py-2.5 transition-all ${
+                        !rule.enabled
+                          ? 'border-slate-200/60 bg-white/40 opacity-65 dark:border-white/[0.06] dark:bg-white/[0.02]'
+                          : isRuleActive
+                            ? 'border-violet-400/50 bg-violet-500/[0.07] dark:border-violet-400/35 dark:bg-violet-500/[0.10]'
+                            : 'border-slate-200/80 bg-white/75 dark:border-white/10 dark:bg-white/[0.04]'
+                      }`}
+                    >
+                      {/* Row 1: Identity & Status on left, consistent Switch + Edit + Delete pinned top-right */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/12 text-violet-600 dark:text-violet-400">
+                            <DeviceIcon className="h-3.5 w-3.5" />
+                          </div>
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
                               {rule.label}
                             </span>
@@ -459,7 +695,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                             ) : isRuleActive ? (
                               <span className="inline-flex items-center gap-1 rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
                                 <Moon className="h-2.5 w-2.5" />
-                                Blocking Now
+                                Blocking
                               </span>
                             ) : rule.enabled ? (
                               <span className="rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-white/10 dark:text-slate-400">
@@ -467,113 +703,173 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                               </span>
                             ) : (
                               <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-white/10 dark:text-slate-400">
-                                Disabled
+                                Off
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="font-medium text-slate-700 dark:text-slate-200">
-                              {deviceTitle}
-                            </span>
-                            <span className="font-mono-tabular text-[10.5px] text-slate-400">
-                              {rule.mac}
-                            </span>
-                          </div>
-                          <div className="font-mono-tabular mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                            <span className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.05] px-2 py-0.5 font-semibold text-slate-700 dark:bg-white/[0.08] dark:text-slate-200">
-                              <Clock className="h-3 w-3 text-violet-500" />
-                              {rule.startTime} → {rule.endTime}
-                              {overnight && (
-                                <span className="text-[9.5px] font-normal text-violet-600 dark:text-violet-300">
-                                  (overnight)
-                                </span>
-                              )}
-                            </span>
-                            <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                              {summarizeDays(rule.days)}
-                            </span>
-                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleToggleRuleEnabled(rule.id)}
+                            aria-label={rule.enabled ? 'Disable schedule' : 'Enable schedule'}
+                            title={rule.enabled ? 'Disable rule' : 'Enable rule'}
+                            className={`relative mr-1 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
+                              rule.enabled ? 'bg-violet-600' : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                rule.enabled ? 'translate-x-4.5' : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => openEditScheduleModal(rule)}
+                            title="Edit schedule"
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-900/5 hover:text-sky-600 dark:hover:bg-white/10 dark:hover:text-sky-400"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDeleteRule(rule.id)}
+                            title="Delete schedule"
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
-                      {/* Rule Actions + Quick Override (+30m / +1h) */}
-                      <div className="flex flex-wrap items-center gap-1">
-                        {rule.enabled &&
-                          (isOverrideActive ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void onOverrideClient(rule.mac, 0)}
-                              title="End temporary allow and resume bedtime schedule"
-                              className="inline-flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/10 px-2 py-1 text-[10.5px] font-semibold text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
-                            >
-                              <PauseCircle className="h-3 w-3" />
-                              Resume
-                            </button>
+                      {/* Row 2: Compact device/time/days metadata on left, quick override pills cleanly aligned on right */}
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 pl-9.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          {hasDistinctName ? (
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                              <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                                {matchedName}
+                              </span>
+                              <span className="font-mono-tabular text-[10px] text-slate-400">
+                                {rule.mac}
+                              </span>
+                            </span>
                           ) : (
-                            <>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void onOverrideClient(rule.mac, 30)}
-                                title="Temporarily allow internet for 30 minutes"
-                                className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                              >
-                                +30m
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void onOverrideClient(rule.mac, 60)}
-                                title="Temporarily allow internet for 1 hour"
-                                className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                              >
-                                +1h
-                              </button>
-                            </>
-                          ))}
+                            <span className="font-mono-tabular text-[10.5px] font-medium text-slate-600 dark:text-slate-300">
+                              {rule.mac}
+                            </span>
+                          )}
 
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleToggleRuleEnabled(rule.id)}
-                          aria-label={rule.enabled ? 'Disable schedule' : 'Enable schedule'}
-                          title={rule.enabled ? 'Disable rule' : 'Enable rule'}
-                          className={`relative ml-1 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
-                            rule.enabled ? 'bg-violet-600' : 'bg-slate-300 dark:bg-slate-700'
-                          }`}
-                        >
+                          <span className="text-slate-300 dark:text-slate-600">·</span>
+
                           <span
-                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                              rule.enabled ? 'translate-x-4.5' : 'translate-x-1'
-                            }`}
-                          />
-                        </button>
+                            className="font-mono-tabular inline-flex items-center gap-1 rounded-md bg-slate-900/[0.05] px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-700 dark:bg-white/[0.08] dark:text-slate-200"
+                            title={overnight ? 'Overnight schedule (crosses midnight)' : 'Same-day schedule'}
+                          >
+                            {overnight ? (
+                              <Moon className="h-2.5 w-2.5 text-violet-500" />
+                            ) : (
+                              <Clock className="h-2.5 w-2.5 text-violet-500" />
+                            )}
+                            {rule.startTime}–{rule.endTime}
+                          </span>
 
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => openEditScheduleModal(rule)}
-                          title="Edit schedule"
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-900/5 hover:text-sky-600 dark:hover:bg-white/10 dark:hover:text-sky-400"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
+                          <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                            {summarizeDays(rule.days)}
+                          </span>
+                        </div>
 
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDeleteRule(rule.id)}
-                          title="Delete schedule"
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {rule.enabled && (
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isOverrideActive ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void onOverrideClient(rule.mac, 0)}
+                                title="End temporary allow and resume bedtime schedule"
+                                className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
+                              >
+                                <PauseCircle className="h-2.5 w-2.5" />
+                                Resume
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void onOverrideClient(rule.mac, 30)}
+                                  title="Temporarily allow internet for 30 minutes"
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-50 ${
+                                    isRuleActive
+                                      ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                                      : 'border-slate-200/90 bg-white/80 text-slate-600 hover:border-emerald-400/50 hover:text-emerald-700 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                                  }`}
+                                >
+                                  +30m
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void onOverrideClient(rule.mac, 60)}
+                                  title="Temporarily allow internet for 1 hour"
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors disabled:opacity-50 ${
+                                    isRuleActive
+                                      ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                                      : 'border-slate-200/90 bg-white/80 text-slate-600 hover:border-emerald-400/50 hover:text-emerald-700 dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-300'
+                                  }`}
+                                >
+                                  +1h
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
-                  </div>
-                )
-              })}
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Pagination Footer (5 per page) */}
+          {config.clientSchedules.length > SCHEDULES_PER_PAGE && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-[11px] dark:border-white/10">
+              <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                Showing {(schedulePage - 1) * SCHEDULES_PER_PAGE + 1}–
+                {Math.min(schedulePage * SCHEDULES_PER_PAGE, config.clientSchedules.length)} of{' '}
+                {config.clientSchedules.length}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={schedulePage <= 1}
+                  onClick={() => setSchedulePage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  Prev
+                </button>
+                <span className="font-mono-tabular px-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  {schedulePage} / {totalSchedulePages}
+                </span>
+                <button
+                  type="button"
+                  disabled={schedulePage >= totalSchedulePages}
+                  onClick={() => setSchedulePage((p) => Math.min(totalSchedulePages, p + 1))}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                >
+                  Next
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -620,45 +916,83 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
               </button>
             </div>
 
-            {/* Quick Category Presets */}
+            {/* Quick Category Presets (Inspectable & Customizable) */}
             <div className="mt-3.5">
-              <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-                Quick Category Presets
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  Category Presets ({resolvedCategories.length})
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={openNewCategoryModal}
+                  className="inline-flex items-center gap-1 rounded-lg bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+                >
+                  <FolderPlus className="h-3 w-3" />
+                  New Preset
+                </button>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {PARENTAL_CATEGORY_PRESETS.map((preset) => {
+                {resolvedCategories.map((preset) => {
                   const selected = config.enabledCategories.includes(preset.id)
                   return (
-                    <button
+                    <div
                       key={preset.id}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleToggleCategory(preset.id)}
-                      title={`Domains: ${preset.domains.join(', ')}`}
-                      className={`flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-all disabled:opacity-55 ${
+                      className={`flex items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 transition-all ${
                         selected
                           ? 'border-sky-400/60 bg-sky-500/10 ring-1 ring-sky-500/15 dark:border-sky-400/40 dark:bg-sky-500/15'
                           : 'border-slate-200/80 bg-white/70 hover:border-slate-300 dark:border-white/10 dark:bg-white/[0.03]'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="truncate text-[11.5px] font-semibold text-slate-800 dark:text-slate-100">
-                          {preset.label}
-                        </div>
-                        <div className="truncate text-[10px] text-slate-400">
-                          {preset.domains.length} domains
-                        </div>
-                      </div>
-                      <span
-                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                          selected
-                            ? 'border-sky-500 bg-sky-500 text-white'
-                            : 'border-slate-300 dark:border-slate-600'
-                        }`}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleToggleCategory(preset.id)}
+                        title={`Click to ${selected ? 'disable' : 'enable'} · Domains: ${preset.domains.join(', ')}`}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:opacity-55"
                       >
-                        {selected && <Shield className="h-2.5 w-2.5" />}
-                      </span>
-                    </button>
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                            selected
+                              ? 'border-sky-500 bg-sky-500 text-white'
+                              : 'border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {selected && <Shield className="h-2.5 w-2.5" />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            <span className="truncate text-[11.5px] font-semibold text-slate-800 dark:text-slate-100">
+                              {preset.label}
+                            </span>
+                            {!preset.isBuiltin && (
+                              <span className="shrink-0 rounded bg-indigo-500/15 px-1 py-0.2 text-[9px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                Custom
+                              </span>
+                            )}
+                            {preset.isCustomized && (
+                              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.2 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                                Edited
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-400">
+                            {preset.domains.length} domain{preset.domains.length === 1 ? '' : 's'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => openEditCategoryModal(preset)}
+                        title={`Inspect or customize domains in ${preset.label}`}
+                        aria-label={`Customize ${preset.label}`}
+                        className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-900/5 hover:text-sky-600 disabled:opacity-50 dark:hover:bg-white/10 dark:hover:text-sky-400"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   )
                 })}
               </div>
@@ -962,6 +1296,205 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
         </div>,
         document.body
       )}
+
+      {/* Inspect / Customize Category Preset Modal */}
+      {categoryModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+            onClick={() => !busy && setCategoryModal(null)}
+          >
+            <form
+              onSubmit={handleSaveCategoryModal}
+              onClick={(e) => e.stopPropagation()}
+              className="glass-panel-strong w-full max-w-md rounded-3xl bg-white/[0.97] p-5 shadow-2xl dark:bg-slate-900/[0.97] sm:p-6"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                    <SlidersHorizontal className="h-4.5 w-4.5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {categoryModal.mode === 'custom-new'
+                        ? 'New Custom Category Preset'
+                        : categoryModal.mode === 'builtin'
+                          ? `Customize: ${categoryModal.label}`
+                          : `Edit Category: ${categoryModal.label}`}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {categoryModal.mode === 'builtin'
+                        ? 'Edit domains for this built-in preset or reset back to defaults'
+                        : 'Group related domains under a reusable toggleable preset'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setCategoryModal(null)}
+                  className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-4 space-y-3.5 text-xs">
+                {categoryModal.mode !== 'builtin' && (
+                  <label className="block">
+                    <span className="font-semibold text-slate-600 dark:text-slate-300">
+                      Category Name
+                    </span>
+                    <input
+                      required
+                      maxLength={40}
+                      value={categoryModal.label}
+                      onChange={(e) =>
+                        setCategoryModal({ ...categoryModal, label: e.target.value })
+                      }
+                      placeholder="e.g. Social Media, Kids Games, Work Focus"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
+                    />
+                  </label>
+                )}
+
+                <div>
+                  <label className="block font-semibold text-slate-600 dark:text-slate-300">
+                    Add Domains (comma or space separated)
+                  </label>
+                  <div className="mt-1 flex gap-1.5">
+                    <input
+                      type="text"
+                      value={categoryModal.domainInput}
+                      onChange={(e) => {
+                        setCategoryModal({ ...categoryModal, domainInput: e.target.value })
+                        if (categoryModalError) setCategoryModalError(null)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleAddCategoryModalDomains()
+                        }
+                      }}
+                      placeholder="e.g. instagram.com, threads.net"
+                      className="font-mono-tabular w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || !categoryModal.domainInput.trim()}
+                      onClick={handleAddCategoryModalDomains}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-600 dark:text-slate-300">
+                      Included Domains ({categoryModal.domains.length}/80)
+                    </span>
+                    {categoryModal.mode === 'builtin' && categoryModal.defaultDomains && (
+                      <span className="text-[10.5px] text-slate-400">
+                        Default: {categoryModal.defaultDomains.length} domains
+                      </span>
+                    )}
+                  </div>
+                  <div className="max-h-40 overflow-y-auto rounded-2xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-white/10 dark:bg-white/[0.03]">
+                    {categoryModal.domains.length === 0 ? (
+                      <p className="py-3 text-center text-[11px] text-slate-400">
+                        No domains added yet. Type a hostname above and click Add.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {categoryModal.domains.map((dom) => (
+                          <span
+                            key={dom}
+                            className="font-mono-tabular inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white px-2 py-0.5 text-[11px] text-slate-700 dark:border-white/10 dark:bg-white/[0.08] dark:text-slate-200"
+                          >
+                            {dom}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                setCategoryModal({
+                                  ...categoryModal,
+                                  domains: categoryModal.domains.filter((d) => d !== dom),
+                                })
+                              }
+                              aria-label={`Remove ${dom}`}
+                              className="rounded p-0.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {categoryModalError && (
+                  <div className="flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{categoryModalError}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  {categoryModal.mode === 'builtin' &&
+                    Boolean(config.categoryOverrides?.[categoryModal.id]) && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleResetBuiltinCategory()}
+                        className="inline-flex items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Reset Default
+                      </button>
+                    )}
+                  {categoryModal.mode === 'custom-edit' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteCustomCategory()}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setCategoryModal(null)}
+                    className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-500 disabled:opacity-60"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {busy ? 'Saving...' : 'Save Preset'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </section>
   )
 }

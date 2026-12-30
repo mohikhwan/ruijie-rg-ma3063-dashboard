@@ -748,8 +748,14 @@ export function evaluateParentalRuntimeLocal(
   const effDomains = new Set<string>()
   if (config.domainBlockingEnabled) {
     for (const catId of config.enabledCategories) {
-      const preset = PARENTAL_CATEGORY_PRESETS.find((p) => p.id === catId)
-      preset?.domains.forEach((d) => effDomains.add(d))
+      const builtin = PARENTAL_CATEGORY_PRESETS.find((p) => p.id === catId)
+      if (builtin) {
+        const list = config.categoryOverrides?.[catId] ?? builtin.domains
+        list.forEach((d) => effDomains.add(d))
+      } else {
+        const custom = config.customCategories?.find((c) => c.id === catId)
+        custom?.domains.forEach((d) => effDomains.add(d))
+      }
     }
     for (const d of config.blockedDomains) {
       effDomains.add(d)
