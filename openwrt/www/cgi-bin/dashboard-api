@@ -1896,6 +1896,8 @@ CFG.WIFI_ACTIONS = {
 	reveal_wifi_key = "reveal",
 	save_wifi = "save_ssid",
 	save_wifi_radio = "save_radio",
+	save_wifi_network = "save_network",
+	delete_wifi_network = "delete_network",
 	set_guest_wifi = "set_guest",
 	confirm_wifi = "confirm",
 }

@@ -12,6 +12,7 @@ import type {
   IpCamera,
   RouterSchedulesConfig,
   RouterSchedulesResponse,
+  SaveWifiNetworkPayload,
   SaveWifiRadioPayload,
   SaveWifiSsidPayload,
   SetGuestWifiPayload,
@@ -1667,6 +1668,7 @@ export async function fetchWifiOverview(
         supported: true,
         radios: parsed.radios,
         ssids: parsed.ssids,
+        extraNetworks: parsed.extraNetworks,
         guest: parsed.guest ?? {
           enabled: false,
           band: '2.4G',
@@ -1774,6 +1776,44 @@ export async function saveWifiSsid(
       error: err instanceof Error ? err.message : 'Unable to reach router API',
     }
   }
+}
+
+async function postWifiChange(
+  settings: DashboardSettings,
+  action: string,
+  payload: object
+): Promise<{ ok: boolean; requiresConfirm?: boolean; unsupported?: boolean; error?: string }> {
+  try {
+    const res = await fetchWithTimeout(
+      `${getApiBase(settings)}?action=${action}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      10000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, unsupported: true, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true, requiresConfirm: Boolean(data.requiresConfirm) }
+    return {
+      ok: false,
+      error: (typeof data.error === 'string' && data.error) || `Wi-Fi change failed (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'No answer from the router' }
+  }
+}
+
+export function saveWifiNetwork(settings: DashboardSettings, payload: SaveWifiNetworkPayload) {
+  return postWifiChange(settings, 'save_wifi_network', payload)
+}
+
+export function deleteWifiNetwork(settings: DashboardSettings, slot: number) {
+  return postWifiChange(settings, 'delete_wifi_network', { slot })
 }
 
 export async function saveWifiRadio(

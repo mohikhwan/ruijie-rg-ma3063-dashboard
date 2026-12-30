@@ -17,6 +17,7 @@ import {
   Shield,
   Terminal,
   User,
+  Wifi,
   X,
 } from 'lucide-react'
 import type { DashboardUpdateInfo, NavSection } from '../types/dashboard'
@@ -66,6 +67,7 @@ const NAV_ITEMS: {
   { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
   { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },
   { id: 'network', label: 'Network & Clients', icon: Network },
+  { id: 'wifi', label: 'Wi-Fi & Guest', icon: Wifi },
   { id: 'system', label: 'System & Logs', icon: Activity },
   { id: 'notifications', label: 'Notifications', icon: Bell, badgeKey: 'notifications' },
   { id: 'settings', label: 'Connection', icon: Settings },

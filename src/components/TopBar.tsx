@@ -74,6 +74,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Network & Connected Clients',
     subtitle: 'WAN (PPPoE) / LAN Bridge interfaces and active DHCP leases',
   },
+  wifi: {
+    title: 'Wi-Fi & Guest',
+    subtitle: 'Wireless networks, radio settings, guest access & QR sharing',
+  },
   system: {
     title: 'System Processes & Logs',
     subtitle: 'Router quick controls, backup/restore, storage mounts & live logread',

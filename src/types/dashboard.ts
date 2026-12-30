@@ -3,6 +3,7 @@ export type NavSection =
   | 'servers'
   | 'cameras'
   | 'network'
+  | 'wifi'
   | 'system'
   | 'notifications'
   | 'settings'
@@ -504,9 +505,15 @@ export type WifiMode =
   | 'b/g/n'
   | 'b/g/n/ax'
   | 'b/g'
+  | 'n/ax'
+  | 'n'
+  | 'g'
+  | 'b'
   | 'a/n/ac/ax'
   | 'a/n/ac'
   | 'a/n'
+  | 'ac/ax'
+  | 'ac'
   | (string & {})
 
 export type WifiChannelWidth = 'auto' | '20' | '40' | '80' | '160'
@@ -526,6 +533,7 @@ export interface WifiRadioInfo {
   mode: WifiMode
   supportedModes: WifiMode[]
   pureOnlySupported?: boolean
+  modeOptions?: { name: WifiMode; maxWidthMhz: number; strict: boolean }[]
   channel: number | 'auto'
   activeChannel?: number
   allowedChannels: WifiChannelOption[]
@@ -543,7 +551,13 @@ export interface WifiSsidInfo {
   sectionId: string
   radioId: string
   band: WifiBand
-  role: 'primary' | 'guest'
+  role: 'primary' | 'extra' | 'guest'
+  /** Extra networks only: entries that share a slot are one network on two bands */
+  slot?: number
+  vlanId?: number
+  /** True only while the VLAN bridge and its firewall rules are verified on the router */
+  vlanActive?: boolean
+  subnet?: string
   ifname?: string
   ssid: string
   enabled: boolean
@@ -590,6 +604,8 @@ export interface WifiOverviewResponse {
   supported: boolean
   radios: WifiRadioInfo[]
   ssids: WifiSsidInfo[]
+  /** Missing on backends that cannot add networks */
+  extraNetworks?: { max: number; free: number; vlan?: { min: number; max: number } }
   guest: WifiGuestConfig
   adminConnection?: WifiAdminConnection
   pendingConfirm?: WifiPendingConfirm | null
@@ -617,6 +633,20 @@ export interface SaveWifiSsidPayload {
   enabled: boolean
   txPowerPreset?: WifiTxPowerPreset
   force?: boolean
+}
+
+export interface SaveWifiNetworkPayload {
+  /** Omit to create a new network */
+  slot?: number
+  ssid: string
+  encryption: WifiEncryption
+  key?: string
+  hidden: boolean
+  isolate: boolean
+  /** 0 means the main LAN */
+  vlanId: number
+  bands: WifiBand[]
+  enabled: boolean
 }
 
 export interface SaveWifiRadioPayload {

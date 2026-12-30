@@ -227,7 +227,7 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
   <tr>
     <td width="50%" valign="top">
       <h4>📶 Wi-Fi Manager &amp; QR Sharing</h4>
-      Edit 2.4G/5G <strong>SSID, password, security and visibility</strong>, signal strength (<code>Low</code>/<code>Medium</code>/<code>High</code>), radio mode, channel (DFS-aware) and width under <strong>Network &amp; Clients → Wi-Fi &amp; Guest</strong>. Risky changes are <strong>undone automatically</strong> unless confirmed within 90 seconds. Share any network with an offline QR code.
+      Edit 2.4G/5G <strong>SSID, password, security and visibility</strong>, signal strength (<code>Low</code>/<code>Medium</code>/<code>High</code>), radio mode, channel (DFS-aware) and width on the <strong>Wi-Fi &amp; Guest</strong> page. Risky changes are <strong>undone automatically</strong> unless confirmed within 90 seconds. Add up to <strong>3 extra networks</strong> on one or both bands, each with an optional <strong>VLAN ID</strong> (own subnet, tagged on the LAN ports), refuse older devices with modes such as <code>AC only</code>, and share any network with an offline QR code.
     </td>
     <td width="50%" valign="top">
       <h4>🧳 Isolated Guest Wi-Fi</h4>

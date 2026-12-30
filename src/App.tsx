@@ -70,6 +70,9 @@ const CamerasView = lazy(() =>
 const NetworkView = lazy(() =>
   import('./components/NetworkView').then((m) => ({ default: m.NetworkView }))
 )
+const WifiGuestView = lazy(() =>
+  import('./components/WifiGuestView').then((m) => ({ default: m.WifiGuestView }))
+)
 const SystemView = lazy(() =>
   import('./components/SystemView').then((m) => ({ default: m.SystemView }))
 )
@@ -545,7 +548,7 @@ export const App: React.FC = () => {
       return
     }
     if (res.wifi?.requiresConfirm) {
-      showToast('Backup restored. Confirm the Wi-Fi change under Network & Clients or it will be undone.')
+      showToast('Backup restored. Confirm the Wi-Fi change under Wi-Fi & Guest or it will be undone.')
       return
     }
     showToast(
@@ -1011,6 +1014,8 @@ export const App: React.FC = () => {
                 searchQuery={searchQuery}
               />
             )}
+
+            {section === 'wifi' && <WifiGuestView settings={settings} />}
 
             {section === 'network' && (
               <NetworkView
