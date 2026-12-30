@@ -3274,14 +3274,14 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 right: actionMenu.right,
                 transform: actionMenu.openUpward ? 'translateY(-100%)' : undefined,
               }}
-              className="glass-panel-strong fixed z-50 max-h-[calc(100vh-24px)] w-64 overflow-y-auto rounded-2xl border border-slate-200/80 bg-white/[0.97] p-1.5 shadow-2xl dark:border-white/12 dark:bg-slate-900/[0.97]"
+              className="glass-panel-strong fixed z-50 max-h-[calc(100vh-24px)] w-56 overflow-y-auto rounded-2xl border border-slate-200/80 bg-white/[0.97] p-1.5 shadow-2xl dark:border-white/12 dark:bg-slate-900/[0.97]"
             >
               {/* Menu Header */}
-              <div className="border-b border-slate-200/70 px-2.5 py-2 dark:border-white/10">
+              <div className="border-b border-slate-200/70 px-2.5 py-1.5 dark:border-white/10">
                 <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
                   {displayName}
                 </div>
-                <div className="font-mono-tabular text-[10.5px] text-slate-400">
+                <div className="font-mono-tabular truncate text-[10px] text-slate-400">
                   {liveClient.ip} · {liveClient.mac}
                 </div>
               </div>
@@ -3289,7 +3289,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               {/* Group 1: Identity */}
               {onSaveDeviceMeta && (
                 <div className="py-1">
-                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
                     Device Identity
                   </div>
                   <button
@@ -3299,17 +3299,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       setActionMenu(null)
                       openEditModal(liveClient)
                     }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-900/[0.05] dark:text-slate-100 dark:hover:bg-white/[0.07]"
                   >
-                    <Pencil className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                        Rename &amp; Set Icon
-                      </div>
-                      <div className="text-[10.5px] text-slate-400">
-                        Custom alias, category icon &amp; note
-                      </div>
-                    </div>
+                    <Pencil className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <span className="truncate">Rename &amp; Set Icon</span>
                   </button>
                 </div>
               )}
@@ -3317,7 +3310,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               {/* Group 2: DHCP Lease */}
               {(onBindStaticLease || onUnbindStaticLease) && (
                 <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
-                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
                     DHCP Lease
                   </div>
                   {blacklisted ? (
@@ -3329,17 +3322,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           setActionMenu(null)
                           openPinForClient(liveClient, true)
                         }}
-                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-indigo-500/10"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/10 dark:text-indigo-300"
                       >
-                        <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-                            Whitelist &amp; Bind Static IP
-                          </div>
-                          <div className="text-[10.5px] text-slate-400">
-                            Unblock and bind a static IPv4
-                          </div>
-                        </div>
+                        <Pin className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                        <span className="truncate">Whitelist &amp; Bind Static IP</span>
                       </button>
                     )
                   ) : isStatic ? (
@@ -3352,17 +3338,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                             setActionMenu(null)
                             openPinForClient(liveClient)
                           }}
-                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-900/[0.05] dark:text-slate-100 dark:hover:bg-white/[0.07]"
                         >
-                          <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                              Edit Static IP
-                            </div>
-                            <div className="text-[10.5px] text-slate-400">
-                              Change bound IP or DHCP hostname
-                            </div>
-                          </div>
+                          <Pin className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                          <span className="truncate">Edit Static IP</span>
                         </button>
                       )}
                       {onUnbindStaticLease && (
@@ -3370,6 +3349,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           type="button"
                           role="menuitem"
                           disabled={disableUnpinAdmin}
+                          title={disableUnpinAdmin ? 'Locked while Whitelist mode is active' : undefined}
                           onClick={() => {
                             setActionMenu(null)
                             setLeaseError(null)
@@ -3379,19 +3359,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                               label: liveClient.alias || liveClient.staticLeaseName || liveClient.hostname,
                             })
                           }}
-                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45 dark:text-rose-300"
                         >
-                          <PinOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
-                              Unbind Static IP
-                            </div>
-                            <div className="text-[10.5px] text-slate-400">
-                              {disableUnpinAdmin
-                                ? 'Locked while Whitelist mode is active'
-                                : 'Release static IP binding'}
-                            </div>
-                          </div>
+                          <PinOff className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                          <span className="truncate">Unbind Static IP</span>
                         </button>
                       )}
                     </>
@@ -3404,17 +3375,12 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           setActionMenu(null)
                           openPinForClient(liveClient)
                         }}
-                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-900/[0.05] dark:text-slate-100 dark:hover:bg-white/[0.07]"
                       >
-                        <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            {aclMode === 'whitelist' ? 'Whitelist & Bind IP' : 'Bind Static IP'}
-                          </div>
-                          <div className="text-[10.5px] text-slate-400">
-                            Bind {liveClient.ip} in /etc/config/dhcp
-                          </div>
-                        </div>
+                        <Pin className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                        <span className="truncate">
+                          {aclMode === 'whitelist' ? 'Whitelist & Bind IP' : 'Bind Static IP'}
+                        </span>
                       </button>
                     )
                   )}
@@ -3424,7 +3390,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               {/* Group 2.5: Bandwidth & Firewall */}
               {(onSetClientLimit || onSetClientBlock) && (
                 <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
-                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
                     Bandwidth &amp; Firewall
                   </div>
                   {onSetClientLimit && (
@@ -3435,25 +3401,23 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         setActionMenu(null)
                         openLimitModal(liveClient)
                       }}
-                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-indigo-500/10"
+                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-indigo-500/10 dark:text-slate-100"
                     >
-                      <Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Gauge className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                        <span className="truncate">
                           {(liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
                           (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)
                             ? 'Edit Bandwidth Limit'
                             : 'Set Bandwidth Limit'}
-                        </div>
-                        <div className="font-mono-tabular text-[10.5px] text-slate-400">
-                          {(liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
-                          (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)
-                            ? `↓ ${formatKbpsRate(liveClient.limitDownKbps)} · ↑ ${formatKbpsRate(
-                                liveClient.limitUpKbps
-                              )}`
-                            : 'Cap download & upload speed'}
-                        </div>
-                      </div>
+                        </span>
+                      </span>
+                      {((liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
+                        (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)) && (
+                        <span className="font-mono-tabular shrink-0 text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
+                          {formatKbpsRate(liveClient.limitDownKbps)}
+                        </span>
+                      )}
                     </button>
                   )}
 
@@ -3464,19 +3428,14 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       setActionMenu(null)
                       openParentalModalForClient(liveClient)
                     }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-violet-500/10"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-violet-500/10 dark:text-slate-100"
                   >
-                    <CalendarClock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                        {isClientScheduled(liveClient)
-                          ? 'Edit Bedtime Schedule'
-                          : 'Set Bedtime Schedule'}
-                      </div>
-                      <div className="text-[10.5px] text-slate-400">
-                        Recurring parental internet block window
-                      </div>
-                    </div>
+                    <CalendarClock className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                    <span className="truncate">
+                      {isClientScheduled(liveClient)
+                        ? 'Edit Bedtime Schedule'
+                        : 'Set Bedtime Schedule'}
+                    </span>
                   </button>
 
                   {onSetClientBlock &&
@@ -3489,42 +3448,27 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           setActionMenu(null)
                           void handleUnblock(liveClient)
                         }}
-                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-emerald-500/10 disabled:opacity-50"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 dark:text-emerald-300"
                       >
-                        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                            Unblock Network Access
-                          </div>
-                          <div className="text-[10.5px] text-slate-400">
-                            Restore internet &amp; LAN connectivity
-                          </div>
-                        </div>
+                        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span className="truncate">Unblock Network Access</span>
                       </button>
                     ) : (
                       <button
                         type="button"
                         role="menuitem"
                         disabled={disableBlacklistAdmin}
+                        title={disableBlacklistAdmin ? 'Protected (current admin device)' : undefined}
                         onClick={() => {
                           setActionMenu(null)
                           setPolicyError(null)
                           setBlockMode('wan')
                           setBlockTarget(liveClient)
                         }}
-                        className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45 dark:text-rose-300"
                       >
-                        <ShieldOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
-                            Block Network Access
-                          </div>
-                          <div className="text-[10.5px] text-slate-400">
-                            {disableBlacklistAdmin
-                              ? 'Protected (current admin device)'
-                              : 'Drop WAN internet or kick client'}
-                          </div>
-                        </div>
+                        <ShieldOff className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <span className="truncate">Block Network Access</span>
                       </button>
                     ))}
                 </div>
@@ -3533,7 +3477,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               {/* Group 3: Access & Security */}
               {(onTrustDevice || onUntrustDevice || onAddDhcpBlacklist || onRemoveDhcpBlacklist) && (
                 <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
-                  <div className="px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
                     Access &amp; Security
                   </div>
                   {liveClient.trusted === false && onTrustDevice ? (
@@ -3544,17 +3488,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         setActionMenu(null)
                         void onTrustDevice(liveClient)
                       }}
-                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-emerald-500/10"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 dark:text-emerald-300"
                     >
-                      <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                          Mark as Trusted
-                        </div>
-                        <div className="text-[10.5px] text-slate-400">
-                          Approve new device &amp; clear alert badge
-                        </div>
-                      </div>
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="truncate">Mark as Trusted</span>
                     </button>
                   ) : liveClient.trusted === true && onUntrustDevice ? (
                     <button
@@ -3564,17 +3501,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         setActionMenu(null)
                         void onUntrustDevice(liveClient.mac)
                       }}
-                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-amber-500/10"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-amber-500/10 dark:text-slate-100"
                     >
-                      <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                          Mark as Untrusted
-                        </div>
-                        <div className="text-[10.5px] text-slate-400">
-                          Flag device as unverified / new
-                        </div>
-                      </div>
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="truncate">Mark as Untrusted</span>
                     </button>
                   ) : null}
 
@@ -3588,17 +3518,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                             setActionMenu(null)
                             void handleQuickRemoveBlacklist(liveClient.mac, displayName)
                           }}
-                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-emerald-500/10 disabled:opacity-50"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 dark:text-emerald-300"
                         >
-                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                              Remove from Blacklist
-                            </div>
-                            <div className="text-[10.5px] text-slate-400">
-                              Allow DHCP lease requests again
-                            </div>
-                          </div>
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <span className="truncate">Remove from Blacklist</span>
                         </button>
                       )
                     : onAddDhcpBlacklist && (
@@ -3606,6 +3529,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                           type="button"
                           role="menuitem"
                           disabled={disableBlacklistAdmin}
+                          title={disableBlacklistAdmin ? 'Protected (current admin device)' : undefined}
                           onClick={() => {
                             setActionMenu(null)
                             setAclError(null)
@@ -3619,19 +3543,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                               hasStaticLease: isStatic,
                             })
                           }}
-                          className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45 dark:text-rose-300"
                         >
-                          <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
-                              Blacklist from DHCP
-                            </div>
-                            <div className="text-[10.5px] text-slate-400">
-                              {disableBlacklistAdmin
-                                ? 'Protected (current admin device)'
-                                : 'Deny future DHCP IP leases'}
-                            </div>
-                          </div>
+                          <Ban className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                          <span className="truncate">Blacklist from DHCP</span>
                         </button>
                       )}
                 </div>

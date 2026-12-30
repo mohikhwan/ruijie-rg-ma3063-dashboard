@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertCircle,
   CalendarClock,
@@ -126,11 +127,10 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
   const [domainError, setDomainError] = useState<string | null>(null)
   const [modalDraft, setModalDraft] = useState<ScheduleModalDraft | null>(null)
   const [modalError, setModalError] = useState<string | null>(null)
-  const [lastHandledNonce, setLastHandledNonce] = useState<number>(0)
 
   // Open schedule modal when triggered from a Connected Clients row action
-  if (externalModalRequest && externalModalRequest.nonce !== lastHandledNonce) {
-    setLastHandledNonce(externalModalRequest.nonce)
+  useEffect(() => {
+    if (!externalModalRequest) return
     const upper = externalModalRequest.mac.toUpperCase()
     const existing = config.clientSchedules.find((r) => r.mac.toUpperCase() === upper)
     setModalError(null)
@@ -148,7 +148,9 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
       setModalDraft({
         editingId: null,
         mac: upper,
-        label: externalModalRequest.label ? `${externalModalRequest.label} Bedtime` : 'Bedtime Schedule',
+        label: externalModalRequest.label
+          ? `${externalModalRequest.label} Bedtime`
+          : 'Bedtime Schedule',
         enabled: true,
         days: [0, 1, 2, 3, 4],
         startTime: '21:30',
@@ -156,7 +158,16 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
       })
     }
     onClearExternalRequest?.()
-  }
+  }, [externalModalRequest, config.clientSchedules, onClearExternalRequest])
+
+  useEffect(() => {
+    if (!modalDraft) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) setModalDraft(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [modalDraft, busy])
 
   const clientByMac = useMemo(() => {
     const map = new Map<string, DhcpClient>()
@@ -720,12 +731,14 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
         </div>
       </div>
 
-      {/* Add / Edit Per-Client Schedule Modal */}
-      {modalDraft && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
-          onClick={() => !busy && setModalDraft(null)}
-        >
+      {/* Add / Edit Per-Client Schedule Modal (portaled to document.body to escape .glass-panel backdrop-filter containing block) */}
+      {modalDraft &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
+            onClick={() => !busy && setModalDraft(null)}
+          >
           <form
             onSubmit={handleSaveScheduleModal}
             onClick={(e) => e.stopPropagation()}
@@ -946,7 +959,8 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body
       )}
     </section>
   )
