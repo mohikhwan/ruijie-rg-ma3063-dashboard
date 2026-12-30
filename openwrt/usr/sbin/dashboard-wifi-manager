@@ -1,0 +1,1323 @@
+#!/usr/bin/lua
+-- Ruijie RG-MA3063 Wi-Fi & Guest manager (OpenWrt 15.05.1 / Lua 5.1, driver type "qcawificfg80211")
+--
+-- Usage: dashboard-wifi-manager <command> [payload.json]
+--   get | reveal | save_ssid | save_radio | set_guest | confirm | export | import   (called by dashboard-api)
+--   worker <token> | reapply | tick | guard | reconcile                                       (background / cron / boot)
+--
+-- Hardware facts this file relies on (read from a stock RG-MA3063):
+--   * wifi-iface sections are anonymous; option idx N maps to ath<radio> (N=1) or ath<radio><N-1>.
+--   * `wifi reload` also runs `ubus call network reload`; `wifi reload_legacy` only restarts the radios.
+--   * wifi0 idx 2 is the stock guest VAP. It is switched with switch_by_ifconfig / sw_disabled.
+--   * Firewall policies default to ACCEPT, so guest isolation needs its own DROP chains.
+-- Wi-Fi passwords are only handled through libuci and 0600 files, never as process arguments.
+
+local cjson = require("cjson")
+local uci = require("uci")
+pcall(function() cjson.encode_empty_table_as_object(false) end)
+
+local ROOT = os.getenv("DASH_WIFI_ROOT") or ""
+local F = {
+	META = ROOT .. "/etc/dashboard/wifi.json",
+	PENDING = ROOT .. "/etc/dashboard/wifi-pending.json",
+	SNAPSHOT = ROOT .. "/etc/dashboard/wifi-rollback.wireless",
+	WIRELESS = ROOT .. "/etc/config/wireless",
+	CRONTAB = ROOT .. "/etc/crontabs/root",
+	LANINFOS = ROOT .. "/etc/.laninfos.json",
+	SLEEP_STATE = ROOT .. "/tmp/dashboard-wifi-sleep.json",
+	LOCK = ROOT .. "/tmp/dashboard-wifi.lock",
+	UPTIME = ROOT .. "/proc/uptime",
+	NET = ROOT .. "/sys/class/net/",
+	SELF = "/usr/sbin/dashboard-wifi-manager",
+	RUNNER = "/usr/sbin/dashboard-schedule-runner",
+	CLIENT_CONTROL = "/usr/sbin/dashboard-client-control",
+}
+
+local CONFIRM_SEC = 90
+local GUEST_IF = "br-guest"
+local GUEST_SECTION = "wifi0_2"
+local CRON_TAG = "# dashboard-wifi"
+
+local RADIOS = {
+	wifi0 = { id = "wifi0", index = 0, band = "2.4G", maxDbm = 24, primary = "wifi0_1", ifname = "ath0", widths = { "auto", "20", "40" } },
+	wifi1 = { id = "wifi1", index = 1, band = "5G", maxDbm = 26, primary = "wifi1_1", ifname = "ath1", widths = { "auto", "20", "40", "80" } },
+}
+local RADIO_ORDER = { "wifi0", "wifi1" }
+
+-- Only modes with a complete code path in the stock driver script are offered. Strict "only" modes are
+-- rejected: the stock scripts never set pure11ac / pure11ax, and pureg / puren enforcement is unproven.
+local MODES = {
+	wifi0 = {
+		{ name = "b/g/n/ax", hwmode = "11axg", maxWidth = 40 },
+		{ name = "b/g/n", hwmode = "11ng", maxWidth = 40 },
+		{ name = "b/g", hwmode = "11bg", maxWidth = 20 },
+	},
+	wifi1 = {
+		{ name = "a/n/ac/ax", hwmode = "11axa", maxWidth = 80 },
+		{ name = "a/n/ac", hwmode = "11ac", maxWidth = 80 },
+		{ name = "a/n", hwmode = "11na", maxWidth = 40 },
+	},
+}
+
+-- Offsets from the radio maximum, in dB, with the percentage the vendor app stores for the same step
+local TX_PRESETS = {
+	high = { drop = 0, percent = 100 },
+	medium = { drop = 3, percent = 50 },
+	low = { drop = 7, percent = 20 },
+}
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then f:close() end
+	return f ~= nil
+end
+
+local function shell_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function sh(cmd)
+	local rc = os.execute(cmd .. " </dev/null >/dev/null 2>&1")
+	return rc == 0 or rc == true
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd .. " 2>/dev/null", "r")
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return trim(out)
+end
+
+-- Atomic, owner-only write
+local function write_private(path, content)
+	local tmp = path .. ".tmp"
+	os.remove(tmp)
+	if not sh("umask 077; : > " .. shell_quote(tmp)) then return false end
+	local f = io.open(tmp, "w")
+	if not f then return false end
+	local ok = f:write(content)
+	f:close()
+	if not ok then
+		os.remove(tmp)
+		return false
+	end
+	return os.rename(tmp, path) and true or false
+end
+
+local function read_json(path)
+	local raw = read_file(path)
+	if not raw or raw == "" then return nil end
+	local ok, val = pcall(cjson.decode, raw)
+	if ok and type(val) == "table" then return val end
+	return nil
+end
+
+local function log_msg(msg)
+	sh("logger -t dashboard-wifi " .. shell_quote(msg))
+end
+
+local function uptime()
+	return math.floor(tonumber((read_file(F.UPTIME) or "0"):match("^([0-9%.]+)")) or 0)
+end
+
+-- Background jobs outlive the CGI request, whose client may lose Wi-Fi while the radios restart
+local function spawn(args)
+	os.execute("(lua " .. F.SELF .. " " .. args .. " </dev/null >/dev/null 2>&1) &")
+end
+
+local function random_token()
+	local f = io.open("/dev/urandom", "rb")
+	if not f then return nil end
+	local bytes = f:read(16)
+	f:close()
+	if not bytes or #bytes ~= 16 then return nil end
+	return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+end
+
+local function fail(msg, http)
+	return { ok = false, error = msg, http = http or 400 }
+end
+
+-- mkdir is atomic; a lock older than two minutes belongs to a dead process
+local function with_lock(fn)
+	local got = false
+	for _ = 1, 5 do
+		if sh("mkdir " .. shell_quote(F.LOCK)) then
+			got = true
+			break
+		end
+		if run_cmd("find " .. shell_quote(F.LOCK) .. " -maxdepth 0 -mmin +2") ~= "" then
+			sh("rmdir " .. shell_quote(F.LOCK))
+		else
+			sh("sleep 1")
+		end
+	end
+	if not got then return fail("Another Wi-Fi change is still being processed. Try again in a moment.", 409) end
+	local ok, res = pcall(fn)
+	sh("rmdir " .. shell_quote(F.LOCK))
+	if not ok then
+		log_msg("internal error: " .. tostring(res))
+		return fail("Wi-Fi manager failed unexpectedly. No confirmation is pending unless shown in the dashboard.", 500)
+	end
+	return res
+end
+
+---------------------------------------------------------------------------
+-- Reading configuration
+---------------------------------------------------------------------------
+
+local function ifname_for(radio, idx)
+	if idx > 1 then return "ath" .. radio.index .. tostring(idx - 1) end
+	return "ath" .. radio.index
+end
+
+-- Returns a map of logical id ("wifi0_1") -> section data with its real UCI name
+local function read_ifaces(cur)
+	local out = {}
+	cur:foreach("wireless", "wifi-iface", function(s)
+		local radio = RADIOS[s.device or ""]
+		local idx = tonumber(s.idx)
+		if radio and idx and s.mode == "ap" then
+			out[s.device .. "_" .. tostring(idx)] = {
+				uci = s[".name"],
+				radio = radio,
+				ifname = ifname_for(radio, idx),
+				data = s,
+			}
+		end
+	end)
+	return out
+end
+
+local function iface_enabled(iface)
+	local d = iface.data
+	if d.disabled == "1" then return false end
+	return not (d.switch_by_ifconfig == "1" and d.sw_disabled == "1")
+end
+
+-- Stock firmware stores WPA2 and WPA2/WPA3 with the same encryption string; option sae tells them apart
+local function read_encryption(d)
+	local enc = d.encryption or "none"
+	local sae = d.sae == "1"
+	if enc == "none" then return "none" end
+	if enc:find("^wep") then return "wep" end
+	if enc:find("^mixed%-psk") or enc:find("^psk%-mixed") then return "psk-mixed" end
+	if enc:find("^psk2") then return sae and "sae-mixed" or "psk2" end
+	if enc:find("^ccmp") or enc:find("^sae") then return "sae" end
+	return enc
+end
+
+local WRITE_ENCRYPTION = {
+	["none"] = { "none", "0" },
+	["psk2"] = { "psk2+ccmp", "0" },
+	["psk-mixed"] = { "mixed-psk+tkip+ccmp", "0" },
+	["sae-mixed"] = { "psk2+ccmp", "1" },
+	["sae"] = { "ccmp", "1" },
+}
+
+local function iface_is_up(ifname)
+	local flags = tonumber(trim(read_file(F.NET .. ifname .. "/flags") or ""))
+	return flags ~= nil and flags % 2 == 1
+end
+
+local function associated(ifname)
+	local out = run_cmd("iwconfig " .. ifname)
+	return out ~= "" and not out:find("Not%-Associated")
+end
+
+local function client_count(ifname)
+	if not iface_is_up(ifname) then return 0 end
+	local n = 0
+	for line in run_cmd("wlanconfig " .. ifname .. " list sta"):gmatch("[^\n]+") do
+		if line:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") then n = n + 1 end
+	end
+	return n
+end
+
+local function is_dfs(ch)
+	return (ch >= 52 and ch <= 64) or (ch >= 100 and ch <= 144)
+end
+
+local function cac_seconds(ch)
+	return (ch >= 120 and ch <= 128) and 600 or 60
+end
+
+local function channel_max_width(radio, ch)
+	if radio.band == "2.4G" then return 40 end
+	return ch == 165 and 20 or 80
+end
+
+-- Channels come from the driver for the active country; the country code itself is never changed
+local function read_channels(radio)
+	local out, active = {}, nil
+	for line in run_cmd("iwlist " .. radio.ifname .. " channel"):gmatch("[^\n]+") do
+		local ch, ghz = line:match("Channel%s+(%d+)%s*:%s*([%d%.]+)%s*GHz")
+		if ch then
+			ch = tonumber(ch)
+			local entry = {
+				channel = ch,
+				freqMhz = math.floor(tonumber(ghz) * 1000 + 0.5),
+				maxWidthMhz = channel_max_width(radio, ch),
+			}
+			if radio.band == "5G" and is_dfs(ch) then
+				entry.dfs = true
+				entry.cacSeconds = cac_seconds(ch)
+			end
+			out[#out + 1] = entry
+		else
+			active = tonumber(line:match("%(Channel%s+(%d+)%)")) or active
+		end
+	end
+	return out, active
+end
+
+local function active_width(radio)
+	local mode = run_cmd("iwpriv " .. radio.ifname .. " get_mode"):match("get_mode:(%S+)")
+	if not mode then return nil end
+	local w = mode:match("HE(%d+)") or mode:match("HT(%d+)")
+	return tonumber(w) or 20
+end
+
+local function mode_by_hwmode(radio, hwmode)
+	for _, m in ipairs(MODES[radio.id]) do
+		if m.hwmode == hwmode then return m end
+	end
+	return nil
+end
+
+local function mode_by_name(radio, name)
+	for _, m in ipairs(MODES[radio.id]) do
+		if m.name == name then return m end
+	end
+	return nil
+end
+
+local function read_bandwidth(d)
+	local index = tonumber(d.htmode_index)
+	if index == 2 or index == 6 then return "auto" end
+	return (d.htmode or ""):match("^HT(%d+)$") or "auto"
+end
+
+local function read_tx(radio, d)
+	local dbm = tonumber(d.txpower) or radio.maxDbm
+	local drop = radio.maxDbm - dbm
+	local preset = drop <= 1 and "high" or (drop <= 4 and "medium" or "low")
+	return preset, dbm
+end
+
+local function band_steering_enabled(cur)
+	return cur:get("lbd", "config", "Enable") == "1" or cur:get("ssid-steering", "global", "enable") == "1"
+end
+
+local function read_meta()
+	local m = read_json(F.META) or {}
+	if type(m.guest) ~= "table" then m.guest = {} end
+	if type(m.radios) ~= "table" then m.radios = {} end
+	return m
+end
+
+local function save_meta(m)
+	return write_private(F.META, cjson.encode(m))
+end
+
+local function read_pending()
+	local p = read_json(F.PENDING)
+	if type(p) ~= "table" or type(p.token) ~= "string" then return nil end
+	return p
+end
+
+-- Uptime is used instead of wall-clock time so an NTP jump cannot shorten or extend the window
+local function pending_remaining(p)
+	local left = (tonumber(p.deadlineUptime) or 0) - uptime()
+	if left < 0 then return 0 end
+	return left
+end
+
+local function read_admin_connection(remote_ip, ifaces)
+	remote_ip = tostring(remote_ip or ""):gsub("^::ffff:", "")
+	if not remote_ip:match("^%d+%.%d+%.%d+%.%d+$") then return { type = "unknown" } end
+	for _, item in ipairs(read_json(F.LANINFOS) or {}) do
+		if type(item) == "table" and item.ip == remote_ip then
+			if tonumber(item.connecttype) ~= 1 then return { type = "lan" } end
+			local ssid = item.ssid and tostring(item.ssid) or nil
+			local band
+			for _, id in ipairs(RADIO_ORDER) do
+				local iface = ifaces[RADIOS[id].primary]
+				if iface and iface.data.ssid == ssid then band = RADIOS[id].band end
+			end
+			return { type = "wifi", ssid = ssid, band = band }
+		end
+	end
+	return { type = "unknown" }
+end
+
+local function ssid_info(id, iface)
+	local d = iface.data
+	local key = d.key or ""
+	return {
+		sectionId = id,
+		radioId = iface.radio.id,
+		band = iface.radio.band,
+		role = id == GUEST_SECTION and "guest" or "primary",
+		ifname = iface.ifname,
+		ssid = d.ssid or "",
+		enabled = iface_enabled(iface),
+		hidden = d.hidden == "1",
+		encryption = read_encryption(d),
+		hasPassword = key ~= "",
+		passwordLength = #key,
+		isolate = d.isolate == "1",
+		clientCount = client_count(iface.ifname),
+	}
+end
+
+local function guest_supported(cur)
+	return (cur:get("network", "rjconfigs", "workmode") or "router") == "router"
+end
+
+local function cmd_get(payload)
+	local cur = uci.cursor()
+	local ifaces = read_ifaces(cur)
+	local meta = read_meta()
+	local warnings, radios, ssids = {}, {}, {}
+	local steering = band_steering_enabled(cur)
+
+	for _, id in ipairs(RADIO_ORDER) do
+		local radio = RADIOS[id]
+		local d = cur:get_all("wireless", id)
+		if d then
+			local channels, active = read_channels(radio)
+			local mode = mode_by_hwmode(radio, d.hwmode)
+			local names = {}
+			for _, m in ipairs(MODES[id]) do names[#names + 1] = m.name end
+			local preset, dbm = read_tx(radio, d)
+			local ids = {}
+			for _, sid in ipairs({ radio.primary, id == "wifi0" and GUEST_SECTION or nil }) do
+				if ifaces[sid] then ids[#ids + 1] = sid end
+			end
+			radios[#radios + 1] = {
+				id = id,
+				band = radio.band,
+				status = (d.disabled ~= "1" and iface_is_up(radio.ifname)) and "up" or "disabled",
+				mode = mode and mode.name or (d.hwmode or "unknown"),
+				supportedModes = names,
+				pureOnlySupported = false,
+				channel = tonumber(d.channel) and tonumber(d.channel) > 0 and tonumber(d.channel) or "auto",
+				activeChannel = active,
+				allowedChannels = channels,
+				bandwidth = read_bandwidth(d),
+				activeBandwidthMhz = active_width(radio),
+				supportedBandwidths = radio.widths,
+				country = d.country,
+				txPowerPreset = preset,
+				txPowerDbm = dbm,
+				bandSteeringEnabled = steering,
+				ssidIds = ids,
+			}
+			if #channels == 0 then
+				warnings[#warnings + 1] = radio.band .. " channel list is unavailable while the radio is off."
+			end
+		end
+	end
+	if #radios == 0 then return fail("No supported Wi-Fi radio was found on this router.", 500) end
+
+	for _, id in ipairs({ RADIOS.wifi0.primary, RADIOS.wifi1.primary, GUEST_SECTION }) do
+		if ifaces[id] then ssids[#ssids + 1] = ssid_info(id, ifaces[id]) end
+	end
+	if steering then
+		warnings[#warnings + 1] = "Band steering is active in the stock firmware and may move clients between bands."
+	end
+	if not guest_supported(cur) then
+		warnings[#warnings + 1] = "Guest Wi-Fi needs router mode. This device is running as an access point."
+	end
+	if meta.lastRollback then warnings[#warnings + 1] = meta.lastRollback end
+
+	local g = ifaces[GUEST_SECTION]
+	local gd = g and g.data or {}
+	local isolated = gd.network == "guest"
+	local isolation_active = isolated and g ~= nil
+		and file_exists(F.NET .. GUEST_IF .. "/brif/" .. g.ifname .. "/port_no")
+		and sh("iptables -C INPUT -i " .. GUEST_IF .. " -j DASH_GUEST_IN")
+		and sh("iptables -C FORWARD -i " .. GUEST_IF .. " -j DASH_GUEST_FWD")
+	local p = read_pending()
+	local pending
+	if p then
+		local left = pending_remaining(p)
+		pending = {
+			token = p.token,
+			remainingSec = left,
+			expiresAt = os.time() + left,
+			isDfs = p.isDfs == true,
+			phase = p.phase,
+			summary = p.summary,
+		}
+	end
+	return {
+		supported = true,
+		radios = radios,
+		ssids = ssids,
+		guest = {
+			supported = g ~= nil and guest_supported(cur),
+			enabled = g ~= nil and isolated and iface_enabled(g),
+			band = "2.4G",
+			sectionId = GUEST_SECTION,
+			ssid = gd.ssid or "",
+			encryption = read_encryption(gd),
+			hasPassword = (gd.key or "") ~= "",
+			isolate = true,
+			isolationActive = isolation_active,
+			durationHours = tonumber(meta.guest.durationHours) or 0,
+			expiresAt = tonumber(meta.guest.expiresAt) or cjson.null,
+			bandwidthCapKbps = tonumber(meta.guest.bandwidthCapKbps) or 0,
+		},
+		adminConnection = read_admin_connection(payload.remoteIp, ifaces),
+		pendingConfirm = pending or cjson.null,
+		warnings = warnings,
+	}
+end
+
+---------------------------------------------------------------------------
+-- Validation and planning (writes to the UCI cursor only; nothing is committed here)
+---------------------------------------------------------------------------
+
+local function validate_ssid(ssid)
+	if type(ssid) ~= "string" or #ssid < 1 or #ssid > 32 then
+		return "SSID must be 1 to 32 bytes long."
+	end
+	if ssid:find("%c") then return "SSID cannot contain control characters." end
+	if trim(ssid) ~= ssid then return "SSID cannot start or end with a space." end
+	return nil
+end
+
+local function validate_key(key)
+	if type(key) ~= "string" then return "Wi-Fi password is required." end
+	if #key == 64 and key:match("^%x+$") then return nil end
+	if #key < 8 or #key > 63 then return "Wi-Fi password must be 8 to 63 characters long." end
+	if key:find("[^\32-\126]") then return "Wi-Fi password can only contain printable ASCII characters." end
+	return nil
+end
+
+-- libuci exposes no "changed" flag, so track it here to avoid pointless reloads
+local function set_opt(cur, plan, section, option, value)
+	if cur:get("wireless", section, option) == value then return end
+	if value == nil then
+		cur:delete("wireless", section, option)
+	else
+		cur:set("wireless", section, option, value)
+	end
+	plan.changed = true
+end
+
+local function plan_credentials(cur, plan, iface, p)
+	local err = validate_ssid(p.ssid)
+	if err then return err end
+	local current = read_encryption(iface.data)
+	local enc = p.encryption or current
+	if not WRITE_ENCRYPTION[enc] and enc ~= current then return "Unsupported encryption mode." end
+
+	local key
+	if type(p.key) == "string" and p.key ~= "" then key = p.key end
+	if enc ~= "none" then
+		if key then
+			err = validate_key(key)
+		elseif (iface.data.key or "") == "" then
+			err = "A password is required for an encrypted network."
+		elseif enc ~= current then
+			err = validate_key(iface.data.key)
+		end
+		if err then return err end
+		if enc == "sae" and #(key or iface.data.key) > 63 then
+			return "WPA3 needs a passphrase of 8 to 63 characters."
+		end
+	end
+
+	local before = plan.changed
+	plan.changed = false
+	set_opt(cur, plan, iface.uci, "ssid", p.ssid)
+	if enc ~= current then
+		set_opt(cur, plan, iface.uci, "encryption", WRITE_ENCRYPTION[enc][1])
+		set_opt(cur, plan, iface.uci, "sae", WRITE_ENCRYPTION[enc][2])
+	end
+	if key and enc ~= "none" then set_opt(cur, plan, iface.uci, "key", key) end
+	if type(p.hidden) == "boolean" and p.hidden ~= (iface.data.hidden == "1") then
+		set_opt(cur, plan, iface.uci, "hidden", p.hidden and "1" or "0")
+	end
+	if plan.changed then plan.reload = true end
+	plan.changed = plan.changed or before
+	return nil
+end
+
+local function plan_tx(cur, plan, radio, preset)
+	if preset == nil then return nil end
+	local t = TX_PRESETS[preset]
+	if not t then return "TX power must be low, medium or high." end
+	local d = cur:get_all("wireless", radio.id) or {}
+	if read_tx(radio, d) == preset then return nil end
+	set_opt(cur, plan, radio.id, "txpower", tostring(radio.maxDbm - t.drop))
+	set_opt(cur, plan, radio.id, "txpower_cmcc", tostring(t.percent))
+	plan.tx[radio.id] = true
+	return nil
+end
+
+local function plan_ssid(cur, plan, ifaces, p)
+	local iface = ifaces[p.sectionId or ""]
+	if not iface or (p.sectionId ~= RADIOS.wifi0.primary and p.sectionId ~= RADIOS.wifi1.primary) then
+		return "Unknown Wi-Fi network."
+	end
+	local err = plan_credentials(cur, plan, iface, p) or plan_tx(cur, plan, iface.radio, p.txPowerPreset)
+	if err then return err end
+	if type(p.enabled) == "boolean" and p.enabled ~= iface_enabled(iface) then
+		set_opt(cur, plan, iface.uci, "disabled", p.enabled and "0" or "1")
+		if p.enabled and iface.data.sw_disabled == "1" then set_opt(cur, plan, iface.uci, "sw_disabled", "0") end
+		plan.reload = true
+	end
+	plan.summary[#plan.summary + 1] = iface.radio.band .. " network"
+	return nil
+end
+
+local function plan_radio(cur, plan, p)
+	local radio = RADIOS[p.radioId or ""]
+	local d = radio and cur:get_all("wireless", radio.id)
+	if not d then return "Unknown Wi-Fi radio." end
+
+	local current = mode_by_hwmode(radio, d.hwmode)
+	local mode = mode_by_name(radio, p.mode) or (p.mode == d.hwmode and current)
+	if not mode then return "Wi-Fi mode is not supported on the " .. radio.band .. " radio." end
+
+	local channel = 0
+	if p.channel ~= "auto" then
+		channel = tonumber(p.channel) or -1
+		local allowed = false
+		for _, c in ipairs(read_channels(radio)) do
+			if c.channel == channel then allowed = true end
+		end
+		-- With the radio down the driver reports nothing, so only the saved channel can be kept
+		if not allowed and tostring(channel) ~= d.channel then
+			return "Channel is not allowed on the " .. radio.band .. " radio for the current country."
+		end
+	end
+
+	local width = tostring(p.bandwidth or "auto")
+	local known = false
+	for _, w in ipairs(radio.widths) do known = known or w == width end
+	if not known then return "Channel width is not supported on the " .. radio.band .. " radio." end
+	local limit = mode.maxWidth
+	if channel > 0 then limit = math.min(limit, channel_max_width(radio, channel)) end
+	if width ~= "auto" and tonumber(width) > limit then
+		return string.format("%s MHz is not available with this mode and channel (maximum %d MHz).", width, limit)
+	end
+
+	-- htmode_index follows the vendor table: 0=20, 1=40, 2=20/40 auto, 3=80, 6=20/40/80 auto
+	local htmode, index
+	if width == "auto" then
+		htmode, index = "HT" .. tostring(limit), radio.band == "2.4G" and "2" or "6"
+	else
+		htmode, index = "HT" .. width, ({ ["20"] = "0", ["40"] = "1", ["80"] = "3" })[width]
+	end
+
+	local before = plan.changed
+	plan.changed = false
+	set_opt(cur, plan, radio.id, "hwmode", mode.hwmode)
+	local old_channel = (d.channel == nil or d.channel == "0") and "auto" or d.channel
+	local new_channel = channel == 0 and "auto" or tostring(channel)
+	if old_channel ~= new_channel then set_opt(cur, plan, radio.id, "channel", new_channel) end
+	set_opt(cur, plan, radio.id, "htmode", htmode)
+	set_opt(cur, plan, radio.id, "htmode_index", index)
+	if plan.changed then
+		plan.reload = true
+		-- An 80 MHz block on 36-48 stays clear of radar channels; 52 and up needs the CAC wait
+		if radio.band == "5G" and channel > 0 and is_dfs(channel) then
+			plan.cac = math.max(plan.cac, cac_seconds(channel))
+		end
+	end
+	plan.changed = plan.changed or before
+
+	local err = plan_tx(cur, plan, radio, p.txPowerPreset)
+	if err then return err end
+	plan.radios[radio.id] = { mode = mode.name, channel = channel == 0 and "auto" or channel, bandwidth = width }
+	plan.summary[#plan.summary + 1] = radio.band .. " radio"
+	return nil
+end
+
+local function ipv4_prefix(ip)
+	return tostring(ip or ""):match("^(%d+%.%d+%.%d+)%.%d+$")
+end
+
+-- First free /24 that is not used by LAN, WAN or a static route
+local function pick_guest_ip(cur)
+	local used = {}
+	cur:foreach("network", "interface", function(s)
+		local prefix = ipv4_prefix(s.ipaddr)
+		if prefix then used[prefix] = true end
+	end)
+	cur:foreach("network", "route", function(s)
+		local prefix = ipv4_prefix(s.target)
+		if prefix then used[prefix] = true end
+	end)
+	for prefix in run_cmd("ip -4 addr show"):gmatch("inet (%d+%.%d+%.%d+)%.%d+") do used[prefix] = true end
+	for third = 77, 97 do
+		local prefix = "192.168." .. third
+		if not used[prefix] then return prefix .. ".1" end
+	end
+	return nil
+end
+
+-- The guest bridge and DHCP pool are harmless on their own, so they are kept after the guest VAP is off
+local function ensure_guest_network(cur)
+	if cur:get("network", "guest") and cur:get("dhcp", "guest") then return false, nil end
+	local ip = cur:get("network", "guest", "ipaddr") or pick_guest_ip(cur)
+	if not ip then return false, "No free subnet is available for Guest Wi-Fi." end
+	cur:set("network", "guest", "interface")
+	for k, v in pairs({
+		type = "bridge", proto = "static", ipaddr = ip, netmask = "255.255.255.0",
+		force_link = "1", bridge_empty = "1", ipv6 = "0",
+	}) do
+		cur:set("network", "guest", k, v)
+	end
+	cur:set("dhcp", "guest", "dhcp")
+	for k, v in pairs({
+		interface = "guest", start = "10", limit = "200", leasetime = "2h", dhcpv6 = "disabled", ra = "disabled",
+	}) do
+		cur:set("dhcp", "guest", k, v)
+	end
+	return true, nil
+end
+
+local function plan_guest(cur, plan, ifaces, p)
+	local iface = ifaces[GUEST_SECTION]
+	if not iface then return "The stock guest network slot was not found on this router." end
+	if type(p.enabled) ~= "boolean" then return "Guest state is required." end
+	if p.enabled and not guest_supported(cur) then return "Guest Wi-Fi needs router mode." end
+
+	local hours = tonumber(p.durationHours) or 0
+	if hours < 0 or hours > 168 or hours ~= math.floor(hours) then return "Guest duration must be 0 to 168 hours." end
+	local cap = tonumber(p.bandwidthCapKbps) or 0
+	if cap ~= 0 and (cap < 256 or cap > 1000000) then return "Guest speed cap must be 256 to 1,000,000 Kbps, or 0." end
+	if p.isolate == false then return "Guest isolation cannot be turned off." end
+
+	-- Editing details of a disabled network must not interrupt the radio, so only reload when it goes live
+	local reload_before = plan.reload
+	local err = plan_credentials(cur, plan, iface, p)
+	if err then return err end
+	set_opt(cur, plan, iface.uci, "isolate", "1")
+	set_opt(cur, plan, iface.uci, "network", "guest")
+	set_opt(cur, plan, iface.uci, "switch_by_ifconfig", "1")
+	set_opt(cur, plan, iface.uci, "disabled", "0")
+	set_opt(cur, plan, iface.uci, "sw_disabled", p.enabled and "0" or "1")
+
+	local created
+	created, err = ensure_guest_network(cur)
+	if err then return err end
+	plan.guestNetworkCreated = created
+
+	plan.reload = reload_before
+	if p.enabled then
+		local live = file_exists(F.NET .. GUEST_IF .. "/brif/" .. iface.ifname .. "/port_no")
+		local applied = plan.meta.guest.appliedConfig == true
+		local only_switch = true
+		for _, k in ipairs({ "ssid", "encryption", "sae", "key", "hidden", "isolate", "network", "disabled" }) do
+			if cur:get("wireless", iface.uci, k) ~= iface.data[k] then only_switch = false end
+		end
+		if not (live and applied and only_switch) then plan.reload = true end
+	else
+		for _, k in ipairs({ "ssid", "encryption", "sae", "key", "hidden", "isolate", "network", "disabled" }) do
+			if cur:get("wireless", iface.uci, k) ~= iface.data[k] then plan.guestStale = true end
+		end
+	end
+
+	plan.guest = {
+		enabled = p.enabled,
+		durationHours = hours,
+		bandwidthCapKbps = math.floor(cap),
+		expiresAt = (p.enabled and hours > 0) and (os.time() + hours * 3600) or nil,
+	}
+	plan.summary[#plan.summary + 1] = "Guest Wi-Fi"
+	return nil
+end
+
+---------------------------------------------------------------------------
+-- Guest isolation, speed cap and cron
+---------------------------------------------------------------------------
+
+local PRIVATE_NETS = { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16" }
+
+local function guest_iface_state()
+	local cur = uci.cursor()
+	local iface = read_ifaces(cur)[GUEST_SECTION]
+	return iface, iface ~= nil and iface.data.network == "guest" and iface_enabled(iface)
+end
+
+-- Own chains at the top of INPUT / FORWARD, so they win over the stock ACCEPT policies and rules
+local function apply_guard()
+	local ok = true
+	for _, bin in ipairs({ "iptables", "ip6tables" }) do
+		local ipt = bin .. " -w "
+		if not sh(ipt .. "-S INPUT") then ipt = bin .. " " end
+		local v4 = bin == "iptables"
+		-- A new chain is filled first and then swapped in, so there is no window without rules
+		for _, c in ipairs({ { "INPUT", "DASH_GUEST_IN" }, { "FORWARD", "DASH_GUEST_FWD" } }) do
+			local hook, chain = c[1], c[2]
+			local rules = {}
+			if hook == "INPUT" and v4 then
+				rules = {
+					"-p udp --dport 67 -j RETURN",
+					"-p udp --dport 53 -j RETURN",
+					"-p tcp --dport 53 -j RETURN",
+				}
+			elseif hook == "FORWARD" and v4 then
+				rules[1] = "-o br-lan -j DROP"
+				for _, net in ipairs(PRIVATE_NETS) do rules[#rules + 1] = "-d " .. net .. " -j DROP" end
+				rules[#rules + 1] = "-j RETURN"
+			end
+			rules[#rules + 1] = "-j DROP"
+			local jump = " -i " .. GUEST_IF .. " -j "
+			sh(ipt .. "-I " .. hook .. " 1 -i " .. GUEST_IF .. " -j DROP")
+			while sh(ipt .. "-D " .. hook .. jump .. chain) do end
+			sh(ipt .. "-N " .. chain)
+			ok = sh(ipt .. "-F " .. chain) and ok
+			for _, r in ipairs(rules) do ok = sh(ipt .. "-A " .. chain .. " " .. r) and ok end
+			ok = sh(ipt .. "-I " .. hook .. " 1" .. jump .. chain) and ok
+			-- Keep the blanket DROP when anything went wrong: no guest traffic beats unfiltered guest traffic
+			if ok then
+				while sh(ipt .. "-D " .. hook .. " -i " .. GUEST_IF .. " -j DROP") do end
+			end
+		end
+	end
+	return ok
+end
+
+local function apply_cap(active, kbps)
+	local dev = GUEST_IF
+	sh("tc qdisc del dev " .. dev .. " root")
+	sh("tc qdisc del dev " .. dev .. " ingress")
+	if file_exists(F.CLIENT_CONTROL) then sh("lua " .. F.CLIENT_CONTROL .. " apply") end
+	if not active or not kbps or kbps <= 0 then return true end
+	local burst = math.max(15, math.min(128, math.floor(kbps / 80)))
+	local down = sh("tc qdisc add dev " .. dev .. " root handle 1: htb default 1")
+		and sh(string.format("tc class add dev %s parent 1: classid 1:1 htb rate %dkbit ceil %dkbit burst %dk cburst %dk", dev, kbps, kbps, burst, burst))
+	local up = sh("tc qdisc add dev " .. dev .. " handle ffff: ingress")
+		and sh(string.format("tc filter add dev %s parent ffff: protocol ip prio 1 u32 match u32 0 0 police rate %dkbit burst %dk drop flowid :1", dev, kbps, burst))
+	if not (down and up) then
+		log_msg("guest speed cap could not be fully applied")
+		return false
+	end
+	return true
+end
+
+local function sync_cron(meta)
+	local need = read_pending() ~= nil or (tonumber(meta.guest.expiresAt) or 0) > 0
+	local raw = read_file(F.CRONTAB) or ""
+	local kept, had = {}, false
+	for line in raw:gmatch("[^\n]+") do
+		if line:sub(-#CRON_TAG) == CRON_TAG then had = true else kept[#kept + 1] = line end
+	end
+	if need == had then return end
+	if need then kept[#kept + 1] = "* * * * * " .. F.SELF .. " tick " .. CRON_TAG end
+	local f = io.open(F.CRONTAB, "w")
+	if not f then return end
+	f:write(#kept > 0 and (table.concat(kept, "\n") .. "\n") or "")
+	f:close()
+	sh("/etc/init.d/cron reload")
+end
+
+local function guest_down(ifname)
+	sh("ifconfig " .. ifname .. " down")
+end
+
+-- Brings the live system in line with the committed guest state. Never opens the VAP without isolation.
+local function apply_guest_runtime(meta)
+	local iface, enabled = guest_iface_state()
+	if not iface then return true end
+	if iface.data.network ~= "guest" then return true end
+	if not enabled then
+		guest_down(iface.ifname)
+		apply_cap(false)
+		return true
+	end
+	local bridged = file_exists(F.NET .. GUEST_IF .. "/brif/" .. iface.ifname .. "/port_no")
+	if not apply_guard() or not bridged then
+		guest_down(iface.ifname)
+		log_msg("guest network kept off: isolation could not be verified")
+		return false
+	end
+	sh("ifconfig " .. iface.ifname .. " up")
+	apply_cap(true, tonumber(meta.guest.bandwidthCapKbps))
+	return true
+end
+
+---------------------------------------------------------------------------
+-- Applying, confirming and rolling back
+---------------------------------------------------------------------------
+
+local function apply_tx_live()
+	local cur = uci.cursor()
+	local ifaces = read_ifaces(cur)
+	for _, iface in pairs(ifaces) do
+		local dbm = tonumber(cur:get("wireless", iface.radio.id, "txpower")) or iface.radio.maxDbm
+		if iface_is_up(iface.ifname) then
+			sh("iw " .. iface.ifname .. " set txpower fixed " .. tostring(math.floor(dbm)))
+		end
+	end
+end
+
+local function reload_radios()
+	-- Stock helper that restarts only the radios; `wifi reload` would also reload LAN and WAN
+	sh("wifi reload_legacy")
+	local sleep = read_json(F.SLEEP_STATE)
+	if sleep and sleep.sleeping and file_exists(F.RUNNER) then
+		sh("lua " .. F.RUNNER .. " wifi_off " .. shell_quote(sleep.bands or "2.4G,5G"))
+	end
+end
+
+local function radios_healthy()
+	if read_json(F.SLEEP_STATE) then return true end
+	local cur = uci.cursor()
+	local ifaces = read_ifaces(cur)
+	for _, id in ipairs(RADIO_ORDER) do
+		local iface = ifaces[RADIOS[id].primary]
+		if iface and cur:get("wireless", id, "disabled") ~= "1" and iface_enabled(iface) then
+			if not (iface_is_up(iface.ifname) and associated(iface.ifname)) then return false end
+		end
+	end
+	return true
+end
+
+local function clear_pending()
+	os.remove(F.PENDING)
+	os.remove(F.SNAPSHOT)
+end
+
+-- Restores the saved files and hands the slow radio restart to a background job. Caller holds the lock.
+local function rollback(p, reason)
+	local snapshot = read_file(F.SNAPSHOT)
+	local meta = read_meta()
+	if snapshot and snapshot ~= "" and write_private(F.WIRELESS, snapshot) then
+		if type(p.previousMeta) == "table" then
+			meta.guest = p.previousMeta.guest or {}
+			meta.radios = p.previousMeta.radios or {}
+		end
+		meta.lastRollback = reason
+		meta.guest.appliedConfig = nil
+		save_meta(meta)
+		clear_pending()
+		sync_cron(meta)
+		sh("sync")
+		log_msg("rolled back: " .. reason)
+		spawn("reapply " .. (p.reload and "reload" or "tx"))
+		return true
+	end
+	log_msg("rollback failed: snapshot is missing")
+	clear_pending()
+	sync_cron(meta)
+	return false
+end
+
+local function commit_plan(cur, plan)
+	local meta = plan.meta
+	if not plan.changed and not plan.guest then
+		return { ok = true, requiresConfirm = false, unchanged = true }
+	end
+
+	local previous = cjson.decode(cjson.encode({ guest = meta.guest, radios = meta.radios }))
+	if plan.guest then
+		local applied = meta.guest.appliedConfig
+		if plan.guestStale then applied = false end
+		meta.guest = {
+			durationHours = plan.guest.durationHours,
+			bandwidthCapKbps = plan.guest.bandwidthCapKbps,
+			expiresAt = plan.guest.expiresAt,
+			appliedConfig = applied == true or nil,
+		}
+	end
+	for id, r in pairs(plan.radios) do meta.radios[id] = r end
+	meta.lastRollback = nil
+
+	local has_tx = next(plan.tx) ~= nil
+	local risky = plan.reload or has_tx
+	if not risky then
+		cur:commit("wireless")
+		if plan.guestNetworkCreated then
+			cur:commit("network")
+			cur:commit("dhcp")
+		end
+		save_meta(meta)
+		sync_cron(meta)
+		sh("sync")
+		if not apply_guest_runtime(meta) then
+			return fail("Guest Wi-Fi was saved but kept off because its isolation could not be verified.", 500)
+		end
+		return { ok = true, requiresConfirm = false }
+	end
+
+	local token = random_token()
+	local before = read_file(F.WIRELESS)
+	if not token or not before or before == "" or not write_private(F.SNAPSHOT, before) then
+		return fail("Could not save a rollback copy, so nothing was changed.", 500)
+	end
+	local window = CONFIRM_SEC + plan.cac + (plan.reload and 20 or 0)
+	local pending = {
+		token = token,
+		phase = "applying",
+		deadlineUptime = uptime() + window,
+		windowSec = window,
+		isDfs = plan.cac > 0,
+		cac = plan.cac,
+		reload = plan.reload,
+		networkReload = plan.guest ~= nil and plan.guest.enabled and not file_exists(F.NET .. GUEST_IF .. "/flags"),
+		guest = plan.guest ~= nil,
+		summary = table.concat(plan.summary, ", "),
+		previousMeta = previous,
+	}
+	if not write_private(F.PENDING, cjson.encode(pending)) then
+		clear_pending()
+		return fail("Could not arm the automatic rollback, so nothing was changed.", 500)
+	end
+	if plan.guestNetworkCreated then
+		cur:commit("network")
+		cur:commit("dhcp")
+	end
+	if not cur:commit("wireless") then
+		clear_pending()
+		return fail("Could not save the Wi-Fi configuration.", 500)
+	end
+	save_meta(meta)
+	sync_cron(meta)
+	sh("sync")
+	log_msg("applying " .. pending.summary .. " (rollback in " .. window .. "s)")
+	spawn("worker " .. token)
+	return {
+		ok = true,
+		requiresConfirm = true,
+		confirmToken = token,
+		rollbackInSec = window,
+		isDfs = plan.cac > 0,
+	}
+end
+
+local function change(planner)
+	return with_lock(function()
+		if read_pending() then
+			return fail("A Wi-Fi change is waiting for confirmation. Confirm or undo it first.", 409)
+		end
+		local cur = uci.cursor()
+		local plan = { changed = false, reload = false, cac = 0, tx = {}, radios = {}, summary = {}, warnings = {}, meta = read_meta() }
+		local err = planner(cur, plan, read_ifaces(cur))
+		local res = err and fail(err) or commit_plan(cur, plan)
+		if not res.ok then
+			for _, c in ipairs({ "wireless", "network", "dhcp" }) do cur:revert(c) end
+		end
+		if #plan.warnings > 0 then res.warnings = plan.warnings end
+		return res
+	end)
+end
+
+local function update_pending(token, fn)
+	return with_lock(function()
+		local p = read_pending()
+		if not p or p.token ~= token then return { ok = false } end
+		fn(p)
+		return { ok = write_private(F.PENDING, cjson.encode(p)) }
+	end)
+end
+
+local function cmd_worker(token)
+	local p = read_pending()
+	if not p or p.token ~= token then return end
+	-- Let the HTTP response leave before the admin's own Wi-Fi link drops
+	sh("sleep 2")
+	local function undo(reason)
+		with_lock(function()
+			local latest = read_pending()
+			if latest and latest.token == token then rollback(latest, reason) end
+			return { ok = true }
+		end)
+	end
+	-- Isolation has to be in place before the guest VAP starts beaconing
+	if p.guest and not apply_guard() then
+		undo("Guest Wi-Fi was undone because its isolation could not be set up.")
+		return
+	end
+	if p.networkReload then
+		sh("ubus call network reload")
+		sh("sleep 3")
+	end
+	if p.reload then reload_radios() else apply_tx_live() end
+	if p.networkReload then sh("/etc/init.d/dnsmasq restart") end
+	if p.guest then
+		local meta = read_meta()
+		if apply_guest_runtime(meta) then
+			if p.reload then
+				with_lock(function()
+					local m = read_meta()
+					m.guest.appliedConfig = true
+					save_meta(m)
+					return { ok = true }
+				end)
+			end
+		else
+			undo("Guest Wi-Fi was undone because its isolation could not be verified.")
+			return
+		end
+	else
+		apply_guest_runtime(read_meta())
+	end
+
+	local health_deadline = uptime() + 40 + (tonumber(p.cac) or 0)
+	local healthy = false
+	while true do
+		p = read_pending()
+		if not p or p.token ~= token then return end
+		if not healthy and radios_healthy() then
+			healthy = true
+			-- The admin gets the full window counted from the moment Wi-Fi is back
+			update_pending(token, function(x)
+				x.phase = "confirm"
+				x.deadlineUptime = uptime() + CONFIRM_SEC
+			end)
+		elseif not healthy and uptime() >= health_deadline then
+			break
+		elseif healthy and pending_remaining(p) == 0 then
+			break
+		end
+		sh("sleep 1")
+	end
+	undo(healthy and "The last Wi-Fi change was undone because it was not confirmed in time."
+		or "The last Wi-Fi change was undone because a radio did not come back up.")
+end
+
+-- Holding the lock keeps new changes out until the restored configuration is live
+local function cmd_reapply(kind)
+	sh("sleep 2")
+	with_lock(function()
+		if kind == "reload" then reload_radios() else apply_tx_live() end
+		apply_guest_runtime(read_meta())
+		return { ok = true }
+	end)
+end
+
+local function cmd_confirm(payload)
+	return with_lock(function()
+		local p = read_pending()
+		if not p then return fail("No Wi-Fi change is waiting for confirmation. It may have been undone already.", 409) end
+		if payload.token ~= p.token then return fail("This confirmation no longer matches the pending change.", 409) end
+		if p.phase ~= "confirm" then return fail("Wi-Fi is still restarting. Try again once it is back.", 409) end
+		if payload.revert == true then
+			if not rollback(p, "The last Wi-Fi change was undone from the dashboard.") then
+				return fail("The previous Wi-Fi configuration could not be restored.", 500)
+			end
+			return { ok = true, reverted = true }
+		end
+		clear_pending()
+		local meta = read_meta()
+		sync_cron(meta)
+		sh("sync")
+		log_msg("change confirmed")
+		return { ok = true }
+	end)
+end
+
+-- Cron safety net: finishes a rollback whose worker died, and switches off an expired guest network
+local function cmd_tick()
+	return with_lock(function()
+		local p = read_pending()
+		-- Grace period leaves a live worker time to do its own rollback
+		if p and uptime() > (tonumber(p.deadlineUptime) or 0) + 30 then
+			rollback(p, "The last Wi-Fi change was undone because it was not confirmed in time.")
+		end
+		local meta = read_meta()
+		local expires = tonumber(meta.guest.expiresAt)
+		if expires and expires > 0 and os.time() >= expires and not read_pending() then
+			local cur = uci.cursor()
+			local iface = read_ifaces(cur)[GUEST_SECTION]
+			if iface then
+				cur:set("wireless", iface.uci, "sw_disabled", "1")
+				cur:commit("wireless")
+				guest_down(iface.ifname)
+				apply_cap(false)
+			end
+			meta.guest.expiresAt = nil
+			save_meta(meta)
+			log_msg("guest network switched off by its timer")
+		end
+		sync_cron(read_meta())
+		return { ok = true }
+	end)
+end
+
+-- Boot: an unconfirmed change never survives a reboot
+local function cmd_reconcile()
+	with_lock(function()
+		local p = read_pending()
+		if p then
+			p.reload = true
+			rollback(p, "The last Wi-Fi change was undone because the router restarted before it was confirmed.")
+		end
+		return { ok = true }
+	end)
+	cmd_tick()
+	apply_guest_runtime(read_meta())
+	return { ok = true }
+end
+
+---------------------------------------------------------------------------
+-- Reveal, backup and restore
+---------------------------------------------------------------------------
+
+local function cmd_reveal(payload)
+	local id = payload.sectionId
+	if id ~= RADIOS.wifi0.primary and id ~= RADIOS.wifi1.primary and id ~= GUEST_SECTION then
+		return fail("Unknown Wi-Fi network.")
+	end
+	local iface = read_ifaces(uci.cursor())[id]
+	if not iface then return fail("Unknown Wi-Fi network.", 404) end
+	if (iface.data.key or "") == "" then return fail("This network has no password.", 404) end
+	return { ok = true, key = iface.data.key }
+end
+
+local function cmd_export(payload)
+	local cur = uci.cursor()
+	local ifaces = read_ifaces(cur)
+	local meta = read_meta()
+	local with_keys = payload.includePasswords == true
+	local out = { includesPasswords = with_keys, radios = {}, ssids = {} }
+	for _, id in ipairs(RADIO_ORDER) do
+		local radio = RADIOS[id]
+		local d = cur:get_all("wireless", id)
+		if d then
+			local mode = mode_by_hwmode(radio, d.hwmode)
+			local channel = tonumber(d.channel) or 0
+			out.radios[#out.radios + 1] = {
+				radioId = id,
+				mode = mode and mode.name or nil,
+				channel = channel > 0 and channel or "auto",
+				bandwidth = read_bandwidth(d),
+				txPowerPreset = (read_tx(radio, d)),
+			}
+		end
+		local iface = ifaces[radio.primary]
+		if iface then
+			out.ssids[#out.ssids + 1] = {
+				sectionId = radio.primary,
+				ssid = iface.data.ssid,
+				encryption = read_encryption(iface.data),
+				hidden = iface.data.hidden == "1",
+				enabled = iface_enabled(iface),
+				key = with_keys and iface.data.key or nil,
+			}
+		end
+	end
+	local g = ifaces[GUEST_SECTION]
+	if g and g.data.network == "guest" then
+		out.guest = {
+			ssid = g.data.ssid,
+			encryption = read_encryption(g.data),
+			hidden = g.data.hidden == "1",
+			enabled = iface_enabled(g),
+			durationHours = tonumber(meta.guest.durationHours) or 0,
+			bandwidthCapKbps = tonumber(meta.guest.bandwidthCapKbps) or 0,
+			key = with_keys and g.data.key or nil,
+		}
+	end
+	return out
+end
+
+-- Everything is validated against this router first; one invalid entry rejects the whole Wi-Fi section
+local function cmd_import(payload)
+	return change(function(cur, plan, ifaces)
+		for _, r in ipairs(type(payload.radios) == "table" and payload.radios or {}) do
+			if type(r) == "table" and r.mode ~= nil then
+				local err = plan_radio(cur, plan, r)
+				if err then return err end
+			end
+		end
+		for _, s in ipairs(type(payload.ssids) == "table" and payload.ssids or {}) do
+			if type(s) == "table" then
+				s.txPowerPreset = nil
+				local err = plan_ssid(cur, plan, ifaces, s)
+				if err then return err end
+			end
+		end
+		if type(payload.guest) == "table" then
+			local err = plan_guest(cur, plan, ifaces, payload.guest)
+			if err then return err end
+		end
+		return nil
+	end)
+end
+
+---------------------------------------------------------------------------
+-- Command line
+---------------------------------------------------------------------------
+
+-- cjson decodes JSON null to a userdata sentinel; drop it so optional fields behave like missing ones
+local function strip_null(t)
+	for k, v in pairs(t) do
+		if v == cjson.null then
+			t[k] = nil
+		elseif type(v) == "table" then
+			strip_null(v)
+		end
+	end
+	return t
+end
+
+local cmd = arg[1] or ""
+local COMMANDS = {
+	get = cmd_get,
+	reveal = cmd_reveal,
+	export = cmd_export,
+	import = cmd_import,
+	confirm = cmd_confirm,
+	save_ssid = function(p)
+		return change(function(cur, plan, ifaces) return plan_ssid(cur, plan, ifaces, p) end)
+	end,
+	save_radio = function(p)
+		return change(function(cur, plan) return plan_radio(cur, plan, p) end)
+	end,
+	set_guest = function(p)
+		return change(function(cur, plan, ifaces) return plan_guest(cur, plan, ifaces, p) end)
+	end,
+	tick = cmd_tick,
+	reconcile = cmd_reconcile,
+	guard = function()
+		local _, enabled = guest_iface_state()
+		if enabled then return { ok = apply_guard() } end
+		return { ok = true }
+	end,
+}
+
+if cmd == "worker" then
+	cmd_worker(arg[2] or "")
+elseif cmd == "reapply" then
+	cmd_reapply(arg[2])
+elseif COMMANDS[cmd] then
+	local payload = {}
+	if arg[2] then
+		payload = read_json(arg[2])
+		os.remove(arg[2])
+	end
+	local res
+	if payload then
+		res = COMMANDS[cmd](strip_null(payload))
+	else
+		res = fail("Invalid Wi-Fi request.")
+	end
+	print(cjson.encode(res))
+else
+	io.stderr:write("Usage: dashboard-wifi-manager {get|reveal|save_ssid|save_radio|set_guest|confirm|export|import|tick|guard|reconcile}\n")
+	os.exit(1)
+end

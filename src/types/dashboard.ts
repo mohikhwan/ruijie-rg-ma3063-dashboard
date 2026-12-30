@@ -503,13 +503,10 @@ export type WifiTxPowerPreset = 'low' | 'medium' | 'high'
 export type WifiMode =
   | 'b/g/n'
   | 'b/g/n/ax'
-  | 'ac/ax'
+  | 'b/g'
   | 'a/n/ac/ax'
-  | 'b'
-  | 'g'
-  | 'n'
-  | 'ac'
-  | 'ax'
+  | 'a/n/ac'
+  | 'a/n'
   | (string & {})
 
 export type WifiChannelWidth = 'auto' | '20' | '40' | '80' | '160'
@@ -559,6 +556,9 @@ export interface WifiSsidInfo {
 }
 
 export interface WifiGuestConfig {
+  supported?: boolean
+  /** True only while the guest bridge and its firewall chains are verified on the router */
+  isolationActive?: boolean
   enabled: boolean
   band: '2.4G'
   sectionId?: string
@@ -582,6 +582,8 @@ export interface WifiPendingConfirm {
   expiresAt: number
   remainingSec: number
   isDfs?: boolean
+  phase?: 'applying' | 'confirm'
+  summary?: string
 }
 
 export interface WifiOverviewResponse {
@@ -628,6 +630,7 @@ export interface SaveWifiRadioPayload {
 
 export interface SetGuestWifiPayload {
   enabled: boolean
+  hidden?: boolean
   ssid: string
   encryption: WifiEncryption
   key?: string

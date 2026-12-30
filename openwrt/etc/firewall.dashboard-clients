@@ -5,3 +5,8 @@
 if [ -x /usr/sbin/dashboard-client-control ]; then
 	/usr/sbin/dashboard-client-control apply >/dev/null 2>&1
 fi
+
+# Guest Wi-Fi isolation has to survive every firewall restart as well
+if [ -x /usr/sbin/dashboard-wifi-manager ]; then
+	/usr/sbin/dashboard-wifi-manager guard >/dev/null 2>&1
+fi

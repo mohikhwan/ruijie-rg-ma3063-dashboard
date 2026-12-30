@@ -60,6 +60,7 @@ import {
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
 import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
+import { WifiGuestView } from './WifiGuestView'
 
 interface NetworkViewProps {
   snapshot: DashboardSnapshot
@@ -146,7 +147,7 @@ function formatKbpsRate(kbps?: number): string {
   }
   return `${kbps} Kbps`
 }
-type NetworkTab = 'clients' | 'isp' | 'interfaces'
+type NetworkTab = 'clients' | 'wifi' | 'isp' | 'interfaces'
 type ClientSortKey = 'device' | 'ip' | 'connection' | 'signal' | 'uptime' | 'lease' | 'limit' | 'status'
 type SortDir = 'asc' | 'desc'
 
@@ -1225,7 +1226,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         </button>
       </section>
 
-      {/* Compact Workspace Sub-Navigation Bar (3 Tabs) */}
+      {/* Compact Workspace Sub-Navigation Bar (4 Tabs) */}
       <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 sm:px-4">
         <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
           <button
@@ -1242,6 +1243,18 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             <span className="font-mono-tabular rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10px] dark:bg-white/10">
               {activeCount}/{clients.length}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setNetworkTab('wifi')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              networkTab === 'wifi'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Wifi className="h-3.5 w-3.5" />
+            Wi-Fi &amp; Guest
           </button>
           <button
             type="button"
@@ -1318,6 +1331,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           )}
         </div>
       </div>
+
+      {networkTab === 'wifi' && <WifiGuestView settings={settings} />}
 
       {/* TAB 2: ISP & WAN Traffic */}
       {networkTab === 'isp' && (

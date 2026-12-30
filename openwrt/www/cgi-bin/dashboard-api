@@ -27,6 +27,7 @@ local CFG = {
 	SPEEDTEST_CANCEL_FILE = "/tmp/dashboard-speedtest.cancel",
 	SPEEDTEST_HISTORY_FILE = "/etc/dashboard/speedtest-history.json",
 	SCHEDULE_RUNNER_BIN = "/usr/sbin/dashboard-schedule-runner",
+	WIFI_MANAGER_BIN = "/usr/sbin/dashboard-wifi-manager",
 	UPDATER_BIN = "/usr/sbin/dashboard-updater",
 	UPDATE_STATE_FILE = "/tmp/dashboard-update-state.json",
 	UPDATE_LOCK_FILE = "/tmp/dashboard-update.lock",
@@ -93,7 +94,7 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands", "radios", "ssids", "allowedChannels", "supportedModes", "supportedBandwidths", "ssidIds", "warnings" }
 
 local SCHED = {}
 
@@ -1865,6 +1866,40 @@ local function probe_cameras_parallel(cameras)
 	return results
 end
 
+-- Wi-Fi requests may carry passwords, so they reach the manager through a private file, not its arguments.
+-- Stored in CFG to keep the CGI dispatcher below the Lua 5.1 limit of 60 upvalues.
+function CFG.wifi(command, payload)
+	if not read_file(CFG.WIFI_MANAGER_BIN) then
+		return {
+			ok = false,
+			error = "Wi-Fi manager (" .. CFG.WIFI_MANAGER_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error"
+	end
+	local path = CFG.SESSION_DIR .. "/wifi-" .. generate_token()
+	if os.execute("umask 077; : > " .. shell_quote(path)) ~= 0 or not write_file(path, cjson.encode(payload)) then
+		os.remove(path)
+		return { ok = false, error = "Unable to pass the request to the Wi-Fi manager." }, "500 Internal Server Error"
+	end
+	local out = run_cmd("lua " .. shell_quote(CFG.WIFI_MANAGER_BIN) .. " " .. command .. " " .. shell_quote(path) .. " </dev/null 2>/dev/null")
+	os.remove(path)
+	local ok, res = pcall(cjson.decode, out)
+	if not ok or type(res) ~= "table" then
+		return { ok = false, error = "Wi-Fi manager did not return a valid response." }, "500 Internal Server Error"
+	end
+	local http = tonumber(res.http)
+	res.http = nil
+	local names = { [400] = "400 Bad Request", [404] = "404 Not Found", [409] = "409 Conflict", [500] = "500 Internal Server Error" }
+	return res, http and (names[http] or names[500]) or nil
+end
+
+CFG.WIFI_ACTIONS = {
+	reveal_wifi_key = "reveal",
+	save_wifi = "save_ssid",
+	save_wifi_radio = "save_radio",
+	set_guest_wifi = "set_guest",
+	confirm_wifi = "confirm",
+}
+
 -- Main CGI dispatcher
 local function handle_cgi_request()
 local method = os.getenv("REQUEST_METHOD") or "GET"
@@ -1956,6 +1991,29 @@ if action == "reboot_router" then
 	os.exit(0)
 end
 
+if action == "get_wifi" then
+	local res, status = CFG.wifi("get", { remoteIp = os.getenv("REMOTE_ADDR") or "" })
+	send_json(res, status)
+	os.exit(0)
+end
+
+if CFG.WIFI_ACTIONS[action] then
+	if method ~= "POST" then
+		send_json({ ok = false, error = "POST required" }, "405 Method Not Allowed")
+		os.exit(0)
+	end
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = (len > 0 and len <= 8192) and (io.stdin:read(len) or "") or ""
+	local ok, payload = pcall(cjson.decode, body)
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid Wi-Fi JSON" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local res, status = CFG.wifi(CFG.WIFI_ACTIONS[action], payload)
+	send_json(res, status)
+	os.exit(0)
+end
+
 if action == "export_backup" then
 	local servers = read_json(CFG.SERVERS_FILE) or {}
 	local cameras = read_json(CFG.CAMERAS_FILE) or {}
@@ -1968,8 +2026,17 @@ if action == "export_backup" then
 	local speedtest_history = read_json(CFG.SPEEDTEST_HISTORY_FILE)
 	local static_leases, _, ignored_hosts = read_dhcp_hosts()
 	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
+	-- Passwords are only included for an explicit POST { includeWifiPasswords: true }
+	local wifi_opts
+	if method == "POST" then
+		local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+		local ok_opts, opts = pcall(cjson.decode, (len > 0 and len <= 1024) and (io.stdin:read(len) or "") or "")
+		wifi_opts = ok_opts and type(opts) == "table" and opts or nil
+	end
+	local wifi, wifi_err = CFG.wifi("export", { includePasswords = wifi_opts ~= nil and wifi_opts.includeWifiPasswords == true })
 	send_json({
 		version = 1,
+		wifi = not wifi_err and wifi or nil,
 		router = "Ruijie RG-MA3063",
 		exportedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ"),
 		servers = servers,
@@ -2105,7 +2172,13 @@ if action == "import_backup" then
 		os.execute("sync")
 	end
 	os.remove(CFG.PROBE_CACHE_FILE)
-	send_json({ ok = true, restored = restored })
+	-- Last, because applying Wi-Fi restarts the radios and starts the confirmation countdown
+	local wifi_res
+	if type(parsed.wifi) == "table" then
+		wifi_res = CFG.wifi("import", parsed.wifi)
+		if wifi_res.ok then restored[#restored + 1] = "wifi" end
+	end
+	send_json({ ok = true, restored = restored, wifi = wifi_res })
 	os.exit(0)
 end
 

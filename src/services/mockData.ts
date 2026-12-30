@@ -157,9 +157,9 @@ export function generateFallbackSnapshot(
 }
 
 export const MOCK_WIFI_KEYS: Record<string, string> = {
-  demo_wifi_24g: 'DemoPass-24G-Example!',
-  demo_wifi_5g: 'DemoPass-5G-Example!',
-  demo_wifi_guest: 'Guest-Demo-2026',
+  wifi0_1: 'DemoPass-24G-Example!',
+  wifi1_1: 'DemoPass-5G-Example!',
+  wifi0_2: 'Guest-Demo-2026',
 }
 
 export function createMockWifiOverview(): WifiOverviewResponse {
@@ -171,7 +171,7 @@ export function createMockWifiOverview(): WifiOverviewResponse {
         band: '2.4G',
         status: 'up',
         mode: 'b/g/n/ax',
-        supportedModes: ['b/g/n', 'b/g/n/ax', 'g', 'n', 'ax'],
+        supportedModes: ['b/g/n/ax', 'b/g/n', 'b/g'],
         pureOnlySupported: false,
         channel: 6,
         activeChannel: 6,
@@ -187,14 +187,14 @@ export function createMockWifiOverview(): WifiOverviewResponse {
         txPowerPreset: 'medium',
         txPowerDbm: 17,
         bandSteeringEnabled: false,
-        ssidIds: ['demo_wifi_24g', 'demo_wifi_guest'],
+        ssidIds: ['wifi0_1', 'wifi0_2'],
       },
       {
         id: 'wifi1',
         band: '5G',
         status: 'up',
-        mode: 'ac/ax',
-        supportedModes: ['ac/ax', 'n', 'ac', 'ax'],
+        mode: 'a/n/ac/ax',
+        supportedModes: ['a/n/ac/ax', 'a/n/ac', 'a/n'],
         pureOnlySupported: false,
         channel: 149,
         activeChannel: 149,
@@ -212,12 +212,12 @@ export function createMockWifiOverview(): WifiOverviewResponse {
         txPowerPreset: 'high',
         txPowerDbm: 20,
         bandSteeringEnabled: false,
-        ssidIds: ['demo_wifi_5g'],
+        ssidIds: ['wifi1_1'],
       },
     ],
     ssids: [
       {
-        sectionId: 'demo_wifi_24g',
+        sectionId: 'wifi0_1',
         radioId: 'wifi0',
         band: '2.4G',
         role: 'primary',
@@ -232,7 +232,7 @@ export function createMockWifiOverview(): WifiOverviewResponse {
         clientCount: 6,
       },
       {
-        sectionId: 'demo_wifi_5g',
+        sectionId: 'wifi1_1',
         radioId: 'wifi1',
         band: '5G',
         role: 'primary',
@@ -247,7 +247,7 @@ export function createMockWifiOverview(): WifiOverviewResponse {
         clientCount: 9,
       },
       {
-        sectionId: 'demo_wifi_guest',
+        sectionId: 'wifi0_2',
         radioId: 'wifi0',
         band: '2.4G',
         role: 'guest',
@@ -265,7 +265,7 @@ export function createMockWifiOverview(): WifiOverviewResponse {
     guest: {
       enabled: false,
       band: '2.4G',
-      sectionId: 'demo_wifi_guest',
+      sectionId: 'wifi0_2',
       ssid: 'Demo-Lab-Guest',
       encryption: 'psk2',
       hasPassword: true,

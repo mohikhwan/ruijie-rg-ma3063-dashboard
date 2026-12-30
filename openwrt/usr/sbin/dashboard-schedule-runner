@@ -200,7 +200,14 @@ local function discover_wifi_interfaces()
 
 	for _, iface in pairs(ifaces) do
 		local ifname = iface.ifname
-		if ifname and ifname:match("^[%w_%-]+$") and iface.disabled ~= "1" then
+		-- Stock qcawificfg80211 sections carry no ifname; the driver derives it from the radio and option idx
+		local radio, idx = (iface.device or ""):match("^wifi(%d)$"), tonumber(iface.idx)
+		if not ifname and radio and idx and iface.mode == "ap" then
+			ifname = "ath" .. radio .. (idx > 1 and tostring(idx - 1) or "")
+		end
+		-- A VAP that is switched off on purpose (such as an expired guest network) must stay off on wake-up
+		local switched_off = iface.switch_by_ifconfig == "1" and iface.sw_disabled == "1"
+		if ifname and ifname:match("^[%w_%-]+$") and iface.disabled ~= "1" and not switched_off then
 			local net = string.lower(tostring(iface.network or ""))
 			local ssid = string.lower(tostring(iface.ssid or ""))
 			local is_guest = (net:find("guest") ~= nil) or (ssid:find("guest") ~= nil)
@@ -252,6 +259,11 @@ local function apply_wifi(turn_on, bands_csv)
 				touched[#touched + 1] = dev
 			end
 		end
+	end
+
+	-- The guest network never comes back without its isolation rules
+	if turn_on and selected["guest"] and read_file("/usr/sbin/dashboard-wifi-manager") then
+		os.execute("lua /usr/sbin/dashboard-wifi-manager guard </dev/null >/dev/null 2>&1")
 	end
 
 	if turn_on then
@@ -336,6 +348,13 @@ local function reconcile_boot()
 	end
 end
 
+-- Undo unconfirmed Wi-Fi changes and restore the guest timer before the night schedule is evaluated
+local function reconcile_wifi_manager()
+	if read_file("/usr/sbin/dashboard-wifi-manager") then
+		os.execute("lua /usr/sbin/dashboard-wifi-manager reconcile </dev/null >/dev/null 2>&1")
+	end
+end
+
 local cmd = arg[1] or ""
 if cmd == "reboot" then
 	local up = read_uptime_sec()
@@ -356,6 +375,7 @@ elseif cmd == "wifi_off" then
 elseif cmd == "wifi_on" then
 	apply_wifi(true, arg[2])
 elseif cmd == "reconcile" then
+	reconcile_wifi_manager()
 	reconcile_boot()
 else
 	io.stderr:write("Usage: dashboard-schedule-runner {reboot|led_off|led_on|led_status|wifi_off|wifi_on|reconcile}\n")

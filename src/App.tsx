@@ -508,8 +508,8 @@ export const App: React.FC = () => {
     showToast(res.message)
   }
 
-  const handleExportBackup = async () => {
-    const data = await exportDashboardBackup(settingsRef.current)
+  const handleExportBackup = async (includeWifiPasswords: boolean) => {
+    const data = await exportDashboardBackup(settingsRef.current, includeWifiPasswords)
     if (!data) {
       showToast('Failed to export backup from router.')
       return
@@ -540,6 +540,14 @@ export const App: React.FC = () => {
     }
     await pollNow(true)
     const count = res.restored?.length ?? 0
+    if (res.wifi && !res.wifi.ok) {
+      showToast(`Backup restored, except Wi-Fi: ${res.wifi.error || 'settings were rejected.'}`)
+      return
+    }
+    if (res.wifi?.requiresConfirm) {
+      showToast('Backup restored. Confirm the Wi-Fi change under Network & Clients or it will be undone.')
+      return
+    }
     showToast(
       count > 0
         ? `Backup restored (${count} router config sections + dashboard settings).`

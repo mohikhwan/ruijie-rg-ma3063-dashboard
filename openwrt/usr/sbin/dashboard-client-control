@@ -518,6 +518,14 @@ local function setup_iptables_limiter(limited_list)
 	return "none", 0
 end
 
+-- An active guest speed cap needs the same offload pause as per-client limits
+local function guest_cap_active()
+	local meta = read_json("/etc/dashboard/wifi.json")
+	local cap = type(meta) == "table" and type(meta.guest) == "table" and tonumber(meta.guest.bandwidthCapKbps) or 0
+	return cap > 0 and file_exists("/sys/class/net/br-guest/brif/ath01/port_no")
+		and (tonumber(trim(read_file("/sys/class/net/ath01/flags") or "")) or 0) % 2 == 1
+end
+
 local function apply_policies()
 	local wan_dev = detect_wan_l3_device()
 	flush_iptables_chains()
@@ -628,7 +636,7 @@ local function apply_policies()
 	end
 
 	-- 3. Pause Qualcomm ECM/SFE fast-path offload when limits or blocks are active so traffic hits tc/iptables
-	local fastpath_mode = manage_fastpath_offload((#limited_list > 0 or #blocked_list > 0), limited_ips)
+	local fastpath_mode = manage_fastpath_offload((#limited_list > 0 or #blocked_list > 0 or guest_cap_active()), limited_ips)
 
 	local status = {
 		shaperEngine = engine,

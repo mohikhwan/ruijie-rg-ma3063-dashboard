@@ -44,6 +44,7 @@ cp openwrt/usr/sbin/dashboard-alert-monitor "${TMP_STAGE}/usr/sbin/dashboard-ale
 cp openwrt/usr/sbin/dashboard-client-control "${TMP_STAGE}/usr/sbin/dashboard-client-control"
 cp openwrt/usr/sbin/dashboard-speedtest "${TMP_STAGE}/usr/sbin/dashboard-speedtest"
 cp openwrt/usr/sbin/dashboard-schedule-runner "${TMP_STAGE}/usr/sbin/dashboard-schedule-runner"
+cp openwrt/usr/sbin/dashboard-wifi-manager "${TMP_STAGE}/usr/sbin/dashboard-wifi-manager"
 cp openwrt/usr/sbin/dashboard-updater "${TMP_STAGE}/usr/sbin/dashboard-updater"
 cp openwrt/etc/init.d/dashboard-client-control "${TMP_STAGE}/etc/init.d/dashboard-client-control"
 cp openwrt/etc/init.d/dashboard-schedules "${TMP_STAGE}/etc/init.d/dashboard-schedules"
@@ -117,6 +118,7 @@ install_file "$TMP_STAGE/usr/sbin/dashboard-alert-monitor" /usr/sbin/dashboard-a
 install_file "$TMP_STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-client-control 755
 install_file "$TMP_STAGE/usr/sbin/dashboard-speedtest" /usr/sbin/dashboard-speedtest 755
 install_file "$TMP_STAGE/usr/sbin/dashboard-schedule-runner" /usr/sbin/dashboard-schedule-runner 755
+install_file "$TMP_STAGE/usr/sbin/dashboard-wifi-manager" /usr/sbin/dashboard-wifi-manager 755
 install_file "$TMP_STAGE/usr/sbin/dashboard-updater" /usr/sbin/dashboard-updater 755
 install_file "$TMP_STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
 install_file "$TMP_STAGE/etc/init.d/dashboard-schedules" /etc/init.d/dashboard-schedules 755

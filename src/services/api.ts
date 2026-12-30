@@ -475,14 +475,21 @@ export async function rebootRouterDevice(
 }
 
 export async function exportDashboardBackup(
-  settings: DashboardSettings
+  settings: DashboardSettings,
+  includeWifiPasswords = false
 ): Promise<Record<string, unknown> | null> {
   const base = getApiBase(settings)
   try {
     const res = await fetchWithTimeout(
       `${base}?action=export_backup`,
-      { headers: { Accept: 'application/json' } },
-      6000
+      includeWifiPasswords
+        ? {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ includeWifiPasswords: true }),
+          }
+        : { headers: { Accept: 'application/json' } },
+      10000
     )
     if (!res.ok) return null
     const data = (await res.json()) as Record<string, unknown>
@@ -495,7 +502,12 @@ export async function exportDashboardBackup(
 export async function importDashboardBackup(
   settings: DashboardSettings,
   backup: Record<string, unknown>
-): Promise<{ ok: boolean; restored?: string[]; error?: string }> {
+): Promise<{
+  ok: boolean
+  restored?: string[]
+  wifi?: { ok: boolean; requiresConfirm?: boolean; error?: string }
+  error?: string
+}> {
   const base = getApiBase(settings)
   try {
     const res = await fetchWithTimeout(
@@ -513,6 +525,10 @@ export async function importDashboardBackup(
       return {
         ok: true,
         restored: Array.isArray(data.restored) ? (data.restored as string[]) : undefined,
+        wifi:
+          data.wifi && typeof data.wifi === 'object'
+            ? (data.wifi as { ok: boolean; requiresConfirm?: boolean; error?: string })
+            : undefined,
       }
     }
     if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
@@ -1623,7 +1639,7 @@ export async function fetchWifiOverview(
     const res = await fetchWithTimeout(
       `${base}?action=get_wifi`,
       { headers: { Accept: 'application/json' } },
-      6000
+      10000
     )
     const { data, parseError } = await safeReadJson(res)
     if (isUnsupportedWifiAction(res, data)) {
@@ -1811,7 +1827,8 @@ export async function saveWifiRadio(
 
 export async function confirmWifiChange(
   settings: DashboardSettings,
-  token: string
+  token: string,
+  revert = false
 ): Promise<{ ok: boolean; error?: string }> {
   const base = getApiBase(settings)
   try {
@@ -1820,7 +1837,7 @@ export async function confirmWifiChange(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ token }),
+        body: JSON.stringify({ token, revert }),
       },
       6000
     )
@@ -1847,7 +1864,7 @@ export async function confirmWifiChange(
 export async function setGuestWifi(
   settings: DashboardSettings,
   payload: SetGuestWifiPayload
-): Promise<{ ok: boolean; expiresAt?: number | null; unsupported?: boolean; error?: string }> {
+): Promise<{ ok: boolean; requiresConfirm?: boolean; unsupported?: boolean; error?: string }> {
   const base = getApiBase(settings)
   try {
     const res = await fetchWithTimeout(
@@ -1867,7 +1884,7 @@ export async function setGuestWifi(
     if (res.ok && data.ok === true) {
       return {
         ok: true,
-        expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : null,
+        requiresConfirm: Boolean(data.requiresConfirm),
       }
     }
     return {

@@ -51,7 +51,7 @@ interface SystemViewProps {
   searchQuery: string
   onReconnectWan?: () => Promise<void>
   onRebootRouter?: () => Promise<void>
-  onExportBackup?: () => Promise<void>
+  onExportBackup?: (includeWifiPasswords: boolean) => Promise<void>
   onImportBackup?: (backup: Record<string, unknown>) => Promise<void>
   updateInfo?: DashboardUpdateInfo | null
   onUpdateInfoChange?: (info: DashboardUpdateInfo) => void
@@ -99,6 +99,8 @@ export const SystemView: React.FC<SystemViewProps> = ({
   const [confirmAction, setConfirmAction] = useState<'wan' | 'reboot' | null>(null)
   const [busyAction, setBusyAction] = useState<'wan' | 'reboot' | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportWifiPasswords, setExportWifiPasswords] = useState(false)
   const [importing, setImporting] = useState(false)
   const [schedules, setSchedules] = useState<RouterSchedulesConfig>(DEFAULT_ROUTER_SCHEDULES)
   const [routerClock, setRouterClock] = useState<string>('')
@@ -727,7 +729,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
                 Backup &amp; Restore Configuration
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Full JSON backup of servers, cameras, alerts, schedules, DHCP bindings &amp; ACL, device aliases, bandwidth limits, port states &amp; UI settings
+                Full JSON backup of servers, cameras, alerts, schedules, DHCP bindings &amp; ACL, device aliases, bandwidth limits, port states, Wi-Fi &amp; UI settings
               </p>
             </div>
           </div>
@@ -737,10 +739,10 @@ export const SystemView: React.FC<SystemViewProps> = ({
               <button
                 type="button"
                 disabled={exporting}
-                onClick={async () => {
-                  setExporting(true)
-                  await onExportBackup()
-                  setExporting(false)
+                onClick={() => {
+                  // The password option never carries over from an earlier export
+                  setExportWifiPasswords(false)
+                  setExportOpen(true)
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950"
               >
@@ -789,6 +791,69 @@ export const SystemView: React.FC<SystemViewProps> = ({
             )}
           </div>
         </section>
+      )}
+
+      {exportOpen && onExportBackup && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="export-backup-title"
+          onClick={() => setExportOpen(false)}
+        >
+          <div
+            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="export-backup-title" className="text-base font-semibold text-slate-900 dark:text-white">
+              Export backup
+            </h3>
+            <label className="glass-inset mt-4 flex cursor-pointer items-start gap-3 rounded-2xl p-3.5">
+              <input
+                type="checkbox"
+                checked={exportWifiPasswords}
+                onChange={(e) => setExportWifiPasswords(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-sky-600"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  Include Wi-Fi passwords
+                </span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400">
+                  When off, restoring keeps the passwords already on the router.
+                </span>
+              </span>
+            </label>
+            {exportWifiPasswords && (
+              <p className="mt-3 rounded-2xl bg-amber-500/12 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-200">
+                The file will contain your Wi-Fi passwords as plain text. Anyone who opens it can join your network.
+              </p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExportOpen(false)}
+                className="rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-900/[0.06] dark:text-slate-300 dark:hover:bg-white/10"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={async () => {
+                  setExporting(true)
+                  await onExportBackup(exportWifiPasswords)
+                  setExporting(false)
+                  setExportOpen(false)
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-white dark:text-slate-950"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {exporting ? 'Exporting...' : 'Download'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Dashboard Version & GitHub OTA Update (Full Width) */}
