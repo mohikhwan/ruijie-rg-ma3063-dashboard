@@ -185,12 +185,7 @@ interface UnpinModalState {
   label: string
 }
 
-interface BlacklistModalState {
-  mac: string
-  name: string
-  note: string
-  hasStaticLease: boolean
-}
+type UnifiedBlockLevel = 'wan' | 'full' | 'ban'
 
 interface ManualAclModalState {
   tab: 'whitelist' | 'blacklist'
@@ -370,7 +365,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [downMbpsInput, setDownMbpsInput] = useState<string>('')
   const [upMbpsInput, setUpMbpsInput] = useState<string>('')
   const [blockTarget, setBlockTarget] = useState<DhcpClient | null>(null)
-  const [blockMode, setBlockMode] = useState<ClientBlockMode>('wan')
+  const [blockLevel, setBlockLevel] = useState<UnifiedBlockLevel>('wan')
+  const [banNoteInput, setBanNoteInput] = useState<string>('')
   const [policyBusy, setPolicyBusy] = useState(false)
   const [policyError, setPolicyError] = useState<string | null>(null)
   const [trustingAll, setTrustingAll] = useState(false)
@@ -378,10 +374,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [aliasInput, setAliasInput] = useState('')
   const [iconInput, setIconInput] = useState<DeviceIconKind | ''>('')
   const [notesInput, setNotesInput] = useState('')
+  const [trustedInput, setTrustedInput] = useState(true)
   const [savingMeta, setSavingMeta] = useState(false)
   const [pinModal, setPinModal] = useState<PinModalState | null>(null)
   const [unpinModal, setUnpinModal] = useState<UnpinModalState | null>(null)
-  const [blacklistModal, setBlacklistModal] = useState<BlacklistModalState | null>(null)
   const [whitelistModeModal, setWhitelistModeModal] = useState(false)
   const [autoWhitelistAdmin, setAutoWhitelistAdmin] = useState(true)
   const [manualAclModal, setManualAclModal] = useState<ManualAclModalState | null>(null)
@@ -594,6 +590,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     setAliasInput(client.alias || '')
     setIconInput(client.icon || '')
     setNotesInput(client.notes || '')
+    setTrustedInput(client.trusted !== false)
   }
 
   useEffect(() => {
@@ -648,6 +645,14 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       icon: iconInput || undefined,
       notes: notesInput.trim(),
     })
+    const prevTrusted = editingClient.trusted !== false
+    if (ok && trustedInput !== prevTrusted) {
+      if (trustedInput && onTrustDevice) {
+        await onTrustDevice(editingClient)
+      } else if (!trustedInput && onUntrustDevice) {
+        await onUntrustDevice(editingClient.mac)
+      }
+    }
     setSavingMeta(false)
     if (ok) setEditingClient(null)
   }
@@ -978,26 +983,52 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   }
 
   const handleConfirmBlock = async () => {
-    if (!blockTarget || !onSetClientBlock) return
+    if (!blockTarget) return
     setPolicyBusy(true)
     setPolicyError(null)
-    const res = await onSetClientBlock({
-      client: blockTarget,
-      blocked: true,
-      blockMode,
-    })
-    setPolicyBusy(false)
-    if (res.ok) {
-      setBlockTarget(null)
-    } else {
-      setPolicyError(res.error || 'Failed to block client.')
+    const effectiveMode: ClientBlockMode = blockLevel === 'wan' ? 'wan' : 'full'
+    if (onSetClientBlock) {
+      const res = await onSetClientBlock({
+        client: blockTarget,
+        blocked: true,
+        blockMode: effectiveMode,
+      })
+      if (!res.ok) {
+        setPolicyBusy(false)
+        setPolicyError(res.error || 'Failed to block client.')
+        return
+      }
     }
+    if (blockLevel === 'ban' && onAddDhcpBlacklist) {
+      const banName =
+        blockTarget.alias ||
+        blockTarget.staticLeaseName ||
+        (blockTarget.hostname !== blockTarget.ip ? blockTarget.hostname : '')
+      const banRes = await onAddDhcpBlacklist({
+        mac: blockTarget.mac,
+        name: banName || undefined,
+        note: banNoteInput.trim() || undefined,
+      })
+      if (!banRes.ok) {
+        setPolicyBusy(false)
+        setPolicyError(
+          banRes.error || 'Traffic blocked, but failed to add MAC to DHCP blacklist.'
+        )
+        return
+      }
+    }
+    setPolicyBusy(false)
+    setBlockTarget(null)
   }
 
   const handleUnblock = async (client: DhcpClient) => {
-    if (!onSetClientBlock) return
     setPolicyBusy(true)
-    await onSetClientBlock({ client, blocked: false })
+    if (client.blocked && onSetClientBlock) {
+      await onSetClientBlock({ client, blocked: false })
+    }
+    if (isClientBlacklisted(client) && onRemoveDhcpBlacklist) {
+      await onRemoveDhcpBlacklist({ mac: client.mac, label: getClientDisplayName(client) })
+    }
     setPolicyBusy(false)
   }
 
@@ -1081,24 +1112,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       setWhitelistModeModal(false)
     } else {
       setAclError(res.error || 'Failed to enable Whitelist mode.')
-    }
-  }
-
-  const handleConfirmBlacklist = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!blacklistModal || !onAddDhcpBlacklist) return
-    setAclBusy(true)
-    setAclError(null)
-    const res = await onAddDhcpBlacklist({
-      mac: blacklistModal.mac,
-      name: blacklistModal.name.trim() || undefined,
-      note: blacklistModal.note.trim() || undefined,
-    })
-    setAclBusy(false)
-    if (res.ok) {
-      setBlacklistModal(null)
-    } else {
-      setAclError(res.error || 'Failed to blacklist MAC address.')
     }
   }
 
@@ -2448,7 +2461,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   { id: 'online', label: 'Online' },
                   {
                     id: 'static',
-                    label: staticCount > 0 ? `Static / Whitelist (${staticCount})` : 'Static / Whitelist',
+                    label: staticCount > 0 ? `Whitelist (${staticCount})` : 'Whitelist',
                   },
                   {
                     id: 'blacklisted',
@@ -2641,7 +2654,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               })}
             </div>
 
-            {aclError && !whitelistModeModal && !blacklistModal && !manualAclModal && (
+            {aclError && !whitelistModeModal && !manualAclModal && (
               <div className="mt-3 flex items-center gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>{aclError}</span>
@@ -3286,24 +3299,40 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 </div>
               </div>
 
-              {/* Group 1: Identity */}
-              {onSaveDeviceMeta && (
+              {/* Group 1: Device */}
+              {(onSaveDeviceMeta || (liveClient.trusted === false && onTrustDevice)) && (
                 <div className="py-1">
                   <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                    Device Identity
+                    Device
                   </div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setActionMenu(null)
-                      openEditModal(liveClient)
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-900/[0.05] dark:text-slate-100 dark:hover:bg-white/[0.07]"
-                  >
-                    <Pencil className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                    <span className="truncate">Rename &amp; Set Icon</span>
-                  </button>
+                  {onSaveDeviceMeta && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionMenu(null)
+                        openEditModal(liveClient)
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-900/[0.05] dark:text-slate-100 dark:hover:bg-white/[0.07]"
+                    >
+                      <Pencil className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                      <span className="truncate">Rename &amp; Identity</span>
+                    </button>
+                  )}
+                  {liveClient.trusted === false && onTrustDevice && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionMenu(null)
+                        void onTrustDevice(liveClient)
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 dark:text-emerald-300"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="truncate">Approve / Recognize</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -3387,170 +3416,91 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 </div>
               )}
 
-              {/* Group 2.5: Bandwidth & Firewall */}
-              {(onSetClientLimit || onSetClientBlock) && (
-                <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
-                  <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                    Bandwidth &amp; Firewall
-                  </div>
-                  {onSetClientLimit && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setActionMenu(null)
-                        openLimitModal(liveClient)
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-indigo-500/10 dark:text-slate-100"
-                    >
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <Gauge className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                        <span className="truncate">
-                          {(liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
-                          (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)
-                            ? 'Edit Bandwidth Limit'
-                            : 'Set Bandwidth Limit'}
-                        </span>
-                      </span>
-                      {((liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
-                        (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)) && (
-                        <span className="font-mono-tabular shrink-0 text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
-                          {formatKbpsRate(liveClient.limitDownKbps)}
-                        </span>
-                      )}
-                    </button>
-                  )}
-
+              {/* Group 3: Access & Controls (1 unified Block/Unblock entry — Ruijie/UniFi best practice) */}
+              <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
+                <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  Access &amp; Controls
+                </div>
+                {onSetClientLimit && (
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setActionMenu(null)
-                      openParentalModalForClient(liveClient)
+                      openLimitModal(liveClient)
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-violet-500/10 dark:text-slate-100"
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-indigo-500/10 dark:text-slate-100"
                   >
-                    <CalendarClock className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
-                    <span className="truncate">
-                      {isClientScheduled(liveClient)
-                        ? 'Edit Bedtime Schedule'
-                        : 'Set Bedtime Schedule'}
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Gauge className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                      <span className="truncate">
+                        {(liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
+                        (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)
+                          ? 'Edit Bandwidth Limit'
+                          : 'Set Bandwidth Limit'}
+                      </span>
                     </span>
+                    {((liveClient.limitDownKbps && liveClient.limitDownKbps > 0) ||
+                      (liveClient.limitUpKbps && liveClient.limitUpKbps > 0)) && (
+                      <span className="font-mono-tabular shrink-0 text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
+                        {formatKbpsRate(liveClient.limitDownKbps)}
+                      </span>
+                    )}
                   </button>
+                )}
 
-                  {onSetClientBlock &&
-                    (liveClient.blocked ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={policyBusy}
-                        onClick={() => {
-                          setActionMenu(null)
-                          void handleUnblock(liveClient)
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 dark:text-emerald-300"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        <span className="truncate">Unblock Network Access</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={disableBlacklistAdmin}
-                        title={disableBlacklistAdmin ? 'Protected (current admin device)' : undefined}
-                        onClick={() => {
-                          setActionMenu(null)
-                          setPolicyError(null)
-                          setBlockMode('wan')
-                          setBlockTarget(liveClient)
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45 dark:text-rose-300"
-                      >
-                        <ShieldOff className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                        <span className="truncate">Block Network Access</span>
-                      </button>
-                    ))}
-                </div>
-              )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionMenu(null)
+                    openParentalModalForClient(liveClient)
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-violet-500/10 dark:text-slate-100"
+                >
+                  <CalendarClock className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                  <span className="truncate">
+                    {isClientScheduled(liveClient)
+                      ? 'Edit Bedtime Schedule'
+                      : 'Set Bedtime Schedule'}
+                  </span>
+                </button>
 
-              {/* Group 3: Access & Security */}
-              {(onTrustDevice || onUntrustDevice || onAddDhcpBlacklist || onRemoveDhcpBlacklist) && (
-                <div className="border-t border-slate-200/70 py-1 dark:border-white/10">
-                  <div className="px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                    Access &amp; Security
-                  </div>
-                  {liveClient.trusted === false && onTrustDevice ? (
+                {(onSetClientBlock || onAddDhcpBlacklist) &&
+                  (liveClient.blocked || blacklisted ? (
                     <button
                       type="button"
                       role="menuitem"
+                      disabled={policyBusy || aclBusy}
                       onClick={() => {
                         setActionMenu(null)
-                        void onTrustDevice(liveClient)
+                        void handleUnblock(liveClient)
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 dark:text-emerald-300"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 dark:text-emerald-300"
                     >
                       <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                      <span className="truncate">Mark as Trusted</span>
+                      <span className="truncate">Unblock Device</span>
                     </button>
-                  ) : liveClient.trusted === true && onUntrustDevice ? (
+                  ) : (
                     <button
                       type="button"
                       role="menuitem"
+                      disabled={disableBlacklistAdmin}
+                      title={disableBlacklistAdmin ? 'Protected (current admin device)' : undefined}
                       onClick={() => {
                         setActionMenu(null)
-                        void onUntrustDevice(liveClient.mac)
+                        setPolicyError(null)
+                        setBlockLevel('wan')
+                        setBanNoteInput(liveClient.notes || '')
+                        setBlockTarget(liveClient)
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-slate-800 transition-colors hover:bg-amber-500/10 dark:text-slate-100"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45 dark:text-rose-300"
                     >
-                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span className="truncate">Mark as Untrusted</span>
+                      <ShieldOff className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                      <span className="truncate">Block Device</span>
                     </button>
-                  ) : null}
-
-                  {blacklisted
-                    ? onRemoveDhcpBlacklist && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={aclBusy}
-                          onClick={() => {
-                            setActionMenu(null)
-                            void handleQuickRemoveBlacklist(liveClient.mac, displayName)
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 dark:text-emerald-300"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                          <span className="truncate">Remove from Blacklist</span>
-                        </button>
-                      )
-                    : onAddDhcpBlacklist && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={disableBlacklistAdmin}
-                          title={disableBlacklistAdmin ? 'Protected (current admin device)' : undefined}
-                          onClick={() => {
-                            setActionMenu(null)
-                            setAclError(null)
-                            setBlacklistModal({
-                              mac: liveClient.mac,
-                              name:
-                                liveClient.alias ||
-                                liveClient.staticLeaseName ||
-                                (liveClient.hostname !== liveClient.ip ? liveClient.hostname : ''),
-                              note: liveClient.notes || '',
-                              hasStaticLease: isStatic,
-                            })
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-45 dark:text-rose-300"
-                        >
-                          <Ban className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                          <span className="truncate">Blacklist from DHCP</span>
-                        </button>
-                      )}
-                </div>
-              )}
+                  ))}
+              </div>
             </div>
           </div>
         )
@@ -3701,7 +3651,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         </div>
       )}
 
-      {/* Confirm Block Client Modal */}
+      {/* Unified Block Device Modal (3 levels: Internet Only / Full Network / Permanent Ban) */}
       {blockTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
@@ -3709,64 +3659,131 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
+            className="glass-panel-strong w-full max-w-md rounded-3xl bg-white/[0.97] p-5 shadow-2xl dark:bg-slate-900/[0.97] sm:p-6"
           >
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
-                <ShieldOff className="h-4.5 w-4.5" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                  <ShieldOff className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Block Device
+                  </h4>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    <strong className="text-slate-800 dark:text-slate-100">
+                      {getClientDisplayName(blockTarget)}
+                    </strong>{' '}
+                    (<span className="font-mono-tabular">{blockTarget.ip}</span> ·{' '}
+                    <span className="font-mono-tabular">{blockTarget.mac}</span>)
+                  </p>
+                </div>
               </div>
-              <div>
-                <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Block Client Access?
-                </h4>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Restrict{' '}
-                  <strong className="text-slate-800 dark:text-slate-100">
-                    {getClientDisplayName(blockTarget)}
-                  </strong>{' '}
-                  (<span className="font-mono-tabular">{blockTarget.ip}</span> ·{' '}
-                  <span className="font-mono-tabular">{blockTarget.mac}</span>). Active connections
-                  will be terminated immediately.
-                </p>
-              </div>
+              <button
+                type="button"
+                disabled={policyBusy}
+                onClick={() => setBlockTarget(null)}
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
             <div className="mt-4 space-y-2 text-xs">
-              <label className="glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl p-3">
+              <label
+                className={`glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3 transition-colors ${
+                  blockLevel === 'wan'
+                    ? 'border-rose-400/60 bg-rose-500/[0.06] dark:border-rose-400/40'
+                    : 'border-transparent'
+                }`}
+              >
                 <input
                   type="radio"
-                  name="blockMode"
-                  checked={blockMode === 'wan'}
-                  onChange={() => setBlockMode('wan')}
+                  name="blockLevel"
+                  checked={blockLevel === 'wan'}
+                  onChange={() => setBlockLevel('wan')}
                   className="mt-0.5 accent-rose-600"
                 />
                 <div>
                   <div className="font-semibold text-slate-800 dark:text-slate-100">
-                    Block Internet (WAN Only)
+                    Block Internet Only (LAN stays active)
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Drops forwarded internet traffic by MAC/IP while keeping LAN visibility.
+                    Cuts WAN internet immediately while keeping local LAN/CCTV/IoT reachable.
                   </div>
                 </div>
               </label>
 
-              <label className="glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl p-3">
+              <label
+                className={`glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3 transition-colors ${
+                  blockLevel === 'full'
+                    ? 'border-rose-400/60 bg-rose-500/[0.06] dark:border-rose-400/40'
+                    : 'border-transparent'
+                }`}
+              >
                 <input
                   type="radio"
-                  name="blockMode"
-                  checked={blockMode === 'full'}
-                  onChange={() => setBlockMode('full')}
+                  name="blockLevel"
+                  checked={blockLevel === 'full'}
+                  onChange={() => setBlockLevel('full')}
                   className="mt-0.5 accent-rose-600"
                 />
                 <div>
                   <div className="font-semibold text-slate-800 dark:text-slate-100">
-                    Full Network &amp; Wi-Fi Disconnect
+                    Block Full Network (Kick &amp; Drop)
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Blocks WAN + router access and sends Wi-Fi deauth kick where supported.
+                    Drops WAN + router access and kicks Wi-Fi client immediately.
                   </div>
                 </div>
               </label>
+
+              {onAddDhcpBlacklist && (
+                <label
+                  className={`glass-inset flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3 transition-colors ${
+                    blockLevel === 'ban'
+                      ? 'border-rose-500/70 bg-rose-500/[0.09] dark:border-rose-400/50'
+                      : 'border-transparent'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="blockLevel"
+                    checked={blockLevel === 'ban'}
+                    onChange={() => setBlockLevel('ban')}
+                    className="mt-0.5 accent-rose-600"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 font-semibold text-rose-700 dark:text-rose-300">
+                      <span>Permanent Ban (Kick + Deny DHCP)</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Disconnects immediately and blacklists MAC from receiving future DHCP leases.
+                    </div>
+                  </div>
+                </label>
+              )}
+
+              {blockLevel === 'ban' && (
+                <div className="space-y-2 pt-1">
+                  <input
+                    value={banNoteInput}
+                    onChange={(e) => setBanNoteInput(e.target.value)}
+                    placeholder="Optional ban note (e.g. Unauthorized device)"
+                    maxLength={120}
+                    className="w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-rose-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  />
+                  {isClientStatic(blockTarget) && (
+                    <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Permanent Ban will replace this device&apos;s static DHCP reservation with a
+                        DHCP deny rule.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {policyError && (
@@ -3791,8 +3808,18 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 onClick={() => void handleConfirmBlock()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
               >
-                <ShieldOff className="h-3.5 w-3.5" />
-                {policyBusy ? 'Blocking...' : 'Confirm Block'}
+                {blockLevel === 'ban' ? (
+                  <Ban className="h-3.5 w-3.5" />
+                ) : (
+                  <ShieldOff className="h-3.5 w-3.5" />
+                )}
+                {policyBusy
+                  ? 'Applying...'
+                  : blockLevel === 'ban'
+                    ? 'Ban Device'
+                    : blockLevel === 'full'
+                      ? 'Block Full Access'
+                      : 'Block Internet'}
               </button>
             </div>
           </div>
@@ -4103,125 +4130,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Confirm Blacklist Client Modal */}
-      {blacklistModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-xs"
-          onClick={() => !aclBusy && setBlacklistModal(null)}
-        >
-          <form
-            onSubmit={handleConfirmBlacklist}
-            onClick={(e) => e.stopPropagation()}
-            className="glass-panel-strong w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-6"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
-                  <Ban className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    Add MAC to DHCP Blacklist
-                  </h4>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Configures <span className="font-mono-tabular">option ignore &apos;1&apos;</span> in{' '}
-                    <span className="font-mono-tabular">/etc/config/dhcp</span>
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={aclBusy}
-                onClick={() => setBlacklistModal(null)}
-                className="rounded-xl p-1 text-slate-400 hover:bg-slate-900/5 hover:text-slate-600 dark:hover:bg-white/10"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-4 space-y-3 text-xs">
-              <label className="block">
-                <span className="font-semibold text-slate-600 dark:text-slate-300">MAC Address</span>
-                <input
-                  value={blacklistModal.mac}
-                  readOnly
-                  className="font-mono-tabular mt-1 w-full cursor-not-allowed rounded-xl border border-slate-200/80 bg-slate-100/80 px-3 py-2 text-xs text-slate-500 outline-none dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400"
-                />
-              </label>
-
-              <label className="block">
-                <span className="font-semibold text-slate-600 dark:text-slate-300">
-                  Label / Hostname <span className="font-normal text-slate-400">(optional)</span>
-                </span>
-                <input
-                  value={blacklistModal.name}
-                  onChange={(e) => setBlacklistModal({ ...blacklistModal, name: e.target.value })}
-                  placeholder="e.g. unknown-phone"
-                  maxLength={63}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-rose-400 dark:border-white/10 dark:bg-white/[0.06]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="font-semibold text-slate-600 dark:text-slate-300">
-                  Reason / Note <span className="font-normal text-slate-400">(optional)</span>
-                </span>
-                <input
-                  value={blacklistModal.note}
-                  onChange={(e) => setBlacklistModal({ ...blacklistModal, note: e.target.value })}
-                  placeholder="e.g. Unauthorized device"
-                  maxLength={120}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-xs outline-none focus:border-rose-400 dark:border-white/10 dark:bg-white/[0.06]"
-                />
-              </label>
-
-              {blacklistModal.hasStaticLease && (
-                <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    This device currently has a static DHCP lease. Blacklisting it will replace its static
-                    IP reservation with a DHCP ignore rule.
-                  </span>
-                </div>
-              )}
-
-              {aclMode === 'disabled' && (
-                <div className="flex items-start gap-2 rounded-xl bg-sky-500/10 px-3 py-2 text-[11px] text-sky-700 dark:text-sky-300">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>DHCP Access Control will automatically switch to Blacklist mode.</span>
-                </div>
-              )}
-
-              {aclError && (
-                <div className="flex items-start gap-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] font-medium text-rose-700 dark:text-rose-300">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{aclError}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={aclBusy}
-                onClick={() => setBlacklistModal(null)}
-                className="rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={aclBusy}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-60"
-              >
-                <Ban className="h-3.5 w-3.5" />
-                {aclBusy ? 'Blocking...' : 'Blacklist MAC'}
-              </button>
-            </div>
-          </form>
         </div>
       )}
 
@@ -4633,6 +4541,26 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     className="w-full rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/12 dark:bg-white/[0.06] dark:text-white"
                   />
                 </div>
+
+                {/* Recognized / Known Device (Alert Preference — separated from Firewall Block) */}
+                {(onTrustDevice || onUntrustDevice) && (
+                  <label className="glass-inset flex cursor-pointer items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        Recognized / Known Device
+                      </div>
+                      <div className="text-[10.5px] text-slate-400">
+                        Suppress &quot;New Unknown Device&quot; alerts (does not block traffic)
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={trustedInput}
+                      onChange={(e) => setTrustedInput(e.target.checked)}
+                      className="h-4 w-4 shrink-0 rounded accent-emerald-600"
+                    />
+                  </label>
+                )}
               </div>
 
               <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-200/70 pt-4 dark:border-white/10">
