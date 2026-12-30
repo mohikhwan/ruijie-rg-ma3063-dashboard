@@ -1,5 +1,6 @@
 import type {
   ArmMiniServer,
+  ClientDirectoryEntry,
   ClientTrafficEntry,
   DashboardSettings,
   DashboardSnapshot,
@@ -13,6 +14,7 @@ import type {
   TrafficHistoryResponse,
   TrafficQuotaConfig,
   WanDailyPoint,
+  WanHourlyPoint,
   WanMonthlyPoint,
 } from '../types/dashboard'
 
@@ -434,9 +436,9 @@ export function generateFallbackTrafficHistory(
   const wanCleared = clearedScope === 'all' || clearedScope === 'wan'
   const clientsCleared = clearedScope === 'all' || clearedScope === 'clients'
 
-  // 30-day deterministic WAN daily series
+  // 60-day deterministic WAN daily series (supports custom date range filters)
   const daily: WanDailyPoint[] = []
-  for (let i = 29; i >= 0; i--) {
+  for (let i = 59; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i, 12, 0, 0)
     const ds = formatIsoDateLocal(d)
     if (wanCleared) {
@@ -445,9 +447,9 @@ export function generateFallbackTrafficHistory(
     }
     const dow = d.getDay()
     const isWeekend = dow === 0 || dow === 6
-    const wave = Math.sin((30 - i) * 0.72) * 5.2 + Math.cos((30 - i) * 0.35) * 3.1
+    const wave = Math.sin((60 - i) * 0.72) * 5.2 + Math.cos((60 - i) * 0.35) * 3.1
     const baseRxGb = (isWeekend ? 31.5 : 21.8) + wave + (i === 0 ? 4.2 : 0)
-    const baseTxGb = baseRxGb * (0.16 + ((30 - i) % 4) * 0.025)
+    const baseTxGb = baseRxGb * (0.16 + ((60 - i) % 4) * 0.025)
     daily.push({
       date: ds,
       rxBytes: Math.round(Math.max(8.5, baseRxGb) * GB),
@@ -455,7 +457,38 @@ export function generateFallbackTrafficHistory(
     })
   }
 
-  // 12-month deterministic WAN monthly series
+  // 7-day deterministic WAN hourly series (24h diurnal profile peaking in evening)
+  const hourlyWeights = [
+    0.018, 0.012, 0.009, 0.008, 0.008, 0.012,
+    0.024, 0.036, 0.042, 0.046, 0.048, 0.052,
+    0.054, 0.050, 0.046, 0.048, 0.055, 0.062,
+    0.072, 0.084, 0.088, 0.068, 0.038, 0.020,
+  ]
+  const hourlyByDate: Record<string, WanHourlyPoint[]> = {}
+  const curHour = now.getHours()
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i, 12, 0, 0)
+    const ds = formatIsoDateLocal(d)
+    const dayEntry = daily.find((pt) => pt.date === ds)
+    const pts: WanHourlyPoint[] = []
+    for (let h = 0; h < 24; h++) {
+      const hk = pad(h)
+      if (wanCleared || !dayEntry || (i === 0 && h > curHour)) {
+        pts.push({ hour: hk, rxBytes: 0, txBytes: 0 })
+      } else {
+        const jitter = 0.85 + (((i * 7 + h * 13) % 10) / 30)
+        const w = hourlyWeights[h] * jitter
+        pts.push({
+          hour: hk,
+          rxBytes: Math.round(dayEntry.rxBytes * w),
+          txBytes: Math.round(dayEntry.txBytes * w),
+        })
+      }
+    }
+    hourlyByDate[ds] = pts
+  }
+
+  // 24-month deterministic WAN monthly series (supports Year selector)
   const monthly: WanMonthlyPoint[] = []
   const cycle = computeMockCycle(now, quota.resetDay)
   let todayRxBytes = 0
@@ -473,7 +506,7 @@ export function generateFallbackTrafficHistory(
     }
   }
 
-  for (let i = 11; i >= 0; i--) {
+  for (let i = 23; i >= 0; i--) {
     const md = new Date(now.getFullYear(), now.getMonth() - i, 1, 12, 0, 0)
     const ms = formatMonthLocal(md)
     if (wanCleared) {
@@ -488,6 +521,77 @@ export function generateFallbackTrafficHistory(
         rxBytes: Math.round(rxGb * GB),
         txBytes: Math.round(txGb * GB),
       })
+    }
+  }
+
+  // Per-client directory + granular hourly (3d), daily (31d), monthly (24m) maps
+  const clientDirectory: Record<string, ClientDirectoryEntry> = {}
+  for (const seed of MOCK_CLIENT_SEEDS) {
+    clientDirectory[seed.mac] = {
+      mac: seed.mac,
+      hostname: seed.hostname,
+      alias: seed.alias,
+      icon: seed.icon,
+      ip: seed.ip,
+      active: seed.active,
+      trusted: seed.trusted,
+      connectionType: seed.connectionType,
+      band: seed.band,
+      port: seed.port,
+    }
+  }
+
+  const clientsByDate: Record<string, Record<string, [number, number]>> = {}
+  const clientsHourly: Record<string, Record<string, Record<string, [number, number]>>> = {}
+  const clientsByMonth: Record<string, Record<string, [number, number]>> = {}
+
+  if (!clientsCleared) {
+    for (let i = 30; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i, 12, 0, 0)
+      const ds = formatIsoDateLocal(d)
+      const isWeekend = d.getDay() === 0 || d.getDay() === 6
+      const dayBucket: Record<string, [number, number]> = {}
+      MOCK_CLIENT_SEEDS.forEach((c, cIdx) => {
+        const factor = (isWeekend ? 1.2 : 0.92) * (0.75 + (((i * 5 + cIdx * 3) % 7) * 0.08))
+        dayBucket[c.mac] = [
+          Math.round(c.dailyRxGb * factor * GB),
+          Math.round(c.dailyTxGb * factor * GB),
+        ]
+      })
+      clientsByDate[ds] = dayBucket
+
+      // Populate last 3 days of hourly per-client buckets
+      if (i <= 2) {
+        const hrBuckets: Record<string, Record<string, [number, number]>> = {}
+        for (let h = 0; h < 24; h++) {
+          if (i === 0 && h > curHour) continue
+          const hk = pad(h)
+          const hMap: Record<string, [number, number]> = {}
+          MOCK_CLIENT_SEEDS.forEach((c, cIdx) => {
+            const [drx, dtx] = dayBucket[c.mac]
+            const cShift = hourlyWeights[(h + cIdx) % 24]
+            const rxH = Math.round(drx * cShift)
+            const txH = Math.round(dtx * cShift)
+            if (rxH + txH > 0) hMap[c.mac] = [rxH, txH]
+          })
+          hrBuckets[hk] = hMap
+        }
+        clientsHourly[ds] = hrBuckets
+      }
+    }
+
+    for (let i = 23; i >= 0; i--) {
+      const md = new Date(now.getFullYear(), now.getMonth() - i, 1, 12, 0, 0)
+      const ms = formatMonthLocal(md)
+      const monBucket: Record<string, [number, number]> = {}
+      MOCK_CLIENT_SEEDS.forEach((c, cIdx) => {
+        const factor = 0.8 + (((i * 3 + cIdx * 5) % 8) * 0.06)
+        monBucket[c.mac] = [
+          Math.round(c.dailyRxGb * c.monthlyMult * factor * GB),
+          Math.round(c.dailyTxGb * c.monthlyMult * factor * GB),
+        ]
+      })
+      clientsByMonth[ms] = monBucket
     }
   }
 
@@ -519,6 +623,7 @@ export function generateFallbackTrafficHistory(
       projectedBytes,
       quotaPercent,
     },
+    hourlyByDate,
     daily,
     monthly,
     clients: {
@@ -526,6 +631,10 @@ export function generateFallbackTrafficHistory(
       weekly: buildMockClientList('weekly', clientsCleared),
       monthly: buildMockClientList('monthly', clientsCleared),
     },
+    clientDirectory,
+    clientsHourly,
+    clientsByDate,
+    clientsByMonth,
     clientAccounting: {
       engine: 'iptables-mangle',
       offloadDetected: true,

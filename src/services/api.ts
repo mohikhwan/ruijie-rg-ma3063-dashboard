@@ -1516,6 +1516,10 @@ export async function fetchTrafficHistory(
         ...fallback.summary,
         ...(parsed.summary || {}),
       },
+      hourlyByDate:
+        parsed.hourlyByDate && typeof parsed.hourlyByDate === 'object'
+          ? parsed.hourlyByDate
+          : undefined,
       daily: Array.isArray(parsed.daily) ? parsed.daily : [],
       monthly: Array.isArray(parsed.monthly) ? parsed.monthly : [],
       clients: {
@@ -1523,6 +1527,22 @@ export async function fetchTrafficHistory(
         weekly: Array.isArray(parsed.clients?.weekly) ? parsed.clients.weekly : [],
         monthly: Array.isArray(parsed.clients?.monthly) ? parsed.clients.monthly : [],
       },
+      clientDirectory:
+        parsed.clientDirectory && typeof parsed.clientDirectory === 'object'
+          ? parsed.clientDirectory
+          : undefined,
+      clientsHourly:
+        parsed.clientsHourly && typeof parsed.clientsHourly === 'object'
+          ? parsed.clientsHourly
+          : undefined,
+      clientsByDate:
+        parsed.clientsByDate && typeof parsed.clientsByDate === 'object'
+          ? parsed.clientsByDate
+          : undefined,
+      clientsByMonth:
+        parsed.clientsByMonth && typeof parsed.clientsByMonth === 'object'
+          ? parsed.clientsByMonth
+          : undefined,
       clientAccounting: {
         ...fallback.clientAccounting,
         ...(parsed.clientAccounting || {}),

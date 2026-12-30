@@ -499,6 +499,12 @@ export interface TrafficQuotaConfig {
   lastAlertCycle?: string
 }
 
+export interface WanHourlyPoint {
+  hour: string // "00".."23"
+  rxBytes: number
+  txBytes: number
+}
+
 export interface WanDailyPoint {
   date: string
   rxBytes: number
@@ -509,6 +515,19 @@ export interface WanMonthlyPoint {
   month: string
   rxBytes: number
   txBytes: number
+}
+
+export interface ClientDirectoryEntry {
+  mac: string
+  hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  ip: string
+  active: boolean
+  trusted?: boolean
+  connectionType?: 'wifi' | 'lan'
+  band?: string
+  port?: number
 }
 
 export interface TrafficCycleSummary {
@@ -527,7 +546,7 @@ export interface TrafficCycleSummary {
   quotaPercent: number
 }
 
-export type ClientTrafficPeriod = 'daily' | 'weekly' | 'monthly'
+export type ClientTrafficPeriod = 'hourly' | 'daily' | 'weekly' | 'monthly'
 
 export interface ClientTrafficEntry {
   mac: string
@@ -564,6 +583,7 @@ export interface TrafficHistoryResponse {
   lastFlushedAt: string
   quota: TrafficQuotaConfig
   summary: TrafficCycleSummary
+  hourlyByDate?: Record<string, WanHourlyPoint[]>
   daily: WanDailyPoint[]
   monthly: WanMonthlyPoint[]
   clients: {
@@ -571,6 +591,10 @@ export interface TrafficHistoryResponse {
     weekly: ClientTrafficEntry[]
     monthly: ClientTrafficEntry[]
   }
+  clientDirectory?: Record<string, ClientDirectoryEntry>
+  clientsHourly?: Record<string, Record<string, Record<string, [number, number]>>>
+  clientsByDate?: Record<string, Record<string, [number, number]>>
+  clientsByMonth?: Record<string, Record<string, [number, number]>>
   clientAccounting: ClientAccountingMeta
 }
 
