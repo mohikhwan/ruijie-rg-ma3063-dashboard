@@ -203,6 +203,8 @@ export interface ClientControlStatus {
   fastPathMode?: string
   appliedRules?: number
   blockedCount: number
+  scheduledBlockedCount?: number
+  scheduledBlockedMacs?: string[]
   limitedCount: number
   appliedAt?: string
 }
@@ -570,4 +572,42 @@ export interface TrafficHistoryResponse {
     monthly: ClientTrafficEntry[]
   }
   clientAccounting: ClientAccountingMeta
+}
+
+export type ParentalCategoryId = 'social_video' | 'gaming_portals' | 'streaming' | 'adult_safe'
+
+export interface ParentalClientSchedule {
+  id: string
+  mac: string
+  label: string
+  enabled: boolean
+  days: number[]
+  startTime: string
+  endTime: string
+  overrideUntil: number
+}
+
+export interface ParentalConfig {
+  clientSchedules: ParentalClientSchedule[]
+  blockedDomains: string[]
+  enabledCategories: ParentalCategoryId[]
+  domainBlockingEnabled: boolean
+}
+
+export interface ParentalClientRuntimeState {
+  mac: string
+  currentlyBlocked: boolean
+  activeRuleIds: string[]
+  overrideActive: boolean
+  overrideUntil: number
+}
+
+export interface ParentalResponse {
+  source: 'live' | 'fallback'
+  config: ParentalConfig
+  localTime: string
+  serverTimestamp: number
+  activeBlockedMacs: string[]
+  clientStates: Record<string, ParentalClientRuntimeState>
+  effectiveDomainCount: number
 }

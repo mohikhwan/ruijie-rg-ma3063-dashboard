@@ -7,10 +7,12 @@ import {
   ArrowUpDown,
   Ban,
   Cable,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Gauge,
   Globe,
+  Moon,
   MoreHorizontal,
   Network,
   Pencil,
@@ -40,6 +42,8 @@ import type {
   DhcpAclMode,
   DhcpBlacklistEntry,
   DhcpClient,
+  ParentalConfig,
+  ParentalResponse,
   SpeedtestStatus,
   StaticDhcpLease,
   SwitchPortInfo,
@@ -48,10 +52,14 @@ import type {
 import {
   EMPTY_SPEEDTEST_STATUS,
   cancelWanSpeedtest,
+  fetchParentalConfig,
   fetchSpeedtestStatus,
+  overrideParentalClient,
+  saveParentalConfig,
   startWanSpeedtest,
   type SaveDeviceMetaPayload,
 } from '../services/api'
+import { generateFallbackParentalResponse } from '../services/mockData'
 import {
   DEVICE_ICON_OPTIONS,
   getClientDisplayName,
@@ -59,6 +67,7 @@ import {
 } from '../utils/deviceIcons'
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
+import { ParentalControlsPanel } from './ParentalControlsPanel'
 import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
 import { TrafficHistoryCard } from './TrafficHistoryCard'
 
@@ -125,6 +134,7 @@ type ClientFilter =
   | 'static'
   | 'blacklisted'
   | 'blocked'
+  | 'scheduled'
   | 'untrusted'
   | '5G'
   | '2.4G'
@@ -384,7 +394,94 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [speedProtocol, setSpeedProtocol] = useState<'https' | 'http'>('http')
   const [speedActionBusy, setSpeedActionBusy] = useState(false)
   const [speedLocalError, setSpeedLocalError] = useState<string | null>(null)
+  const [parental, setParental] = useState<ParentalResponse>(() =>
+    generateFallbackParentalResponse()
+  )
+  const [parentalBusy, setParentalBusy] = useState(false)
+  const [parentalNotice, setParentalNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(
+    null
+  )
+  const [parentalModalRequest, setParentalModalRequest] = useState<{
+    mac: string
+    label?: string
+    nonce: number
+  } | null>(null)
   const { interfaces, clients } = snapshot
+
+  const refreshParental = useCallback(async () => {
+    const next = await fetchParentalConfig(settings)
+    setParental(next)
+  }, [settings])
+
+  useEffect(() => {
+    void refreshParental()
+    const timer = setInterval(() => {
+      void refreshParental()
+    }, 30_000)
+    return () => clearInterval(timer)
+  }, [refreshParental])
+
+  const handleSaveParental = async (nextCfg: ParentalConfig): Promise<boolean> => {
+    setParentalBusy(true)
+    setParentalNotice(null)
+    const res = await saveParentalConfig(settings, nextCfg, parental.source === 'fallback')
+    if (res.ok) {
+      if (res.response) {
+        setParental(res.response)
+      } else {
+        await refreshParental()
+      }
+      setParentalNotice({
+        tone: 'ok',
+        text:
+          parental.source === 'fallback'
+            ? 'Parental controls updated in local preview mode.'
+            : 'Parental controls saved — firewall schedules & dnsmasq blocklist synced.',
+      })
+      setParentalBusy(false)
+      return true
+    }
+    setParentalNotice({ tone: 'err', text: res.error || 'Failed to save parental controls.' })
+    setParentalBusy(false)
+    return false
+  }
+
+  const handleOverrideParental = async (mac: string, durationMinutes: number): Promise<boolean> => {
+    setParentalBusy(true)
+    setParentalNotice(null)
+    const res = await overrideParentalClient(
+      settings,
+      { mac, durationMinutes },
+      parental.source === 'fallback'
+    )
+    if (res.ok) {
+      if (res.response) {
+        setParental(res.response)
+      } else {
+        await refreshParental()
+      }
+      setParentalNotice({
+        tone: 'ok',
+        text:
+          durationMinutes > 0
+            ? `Temporarily allowed ${mac} for ${durationMinutes} minutes.`
+            : `Resumed recurring bedtime schedule for ${mac}.`,
+      })
+      setParentalBusy(false)
+      return true
+    }
+    setParentalNotice({ tone: 'err', text: res.error || 'Failed to update schedule override.' })
+    setParentalBusy(false)
+    return false
+  }
+
+  const openParentalModalForClient = (client: DhcpClient) => {
+    setParentalModalRequest({
+      mac: client.mac,
+      label: getClientDisplayName(client),
+      nonce: Date.now(),
+    })
+  }
 
   const refreshSpeedtest = useCallback(async () => {
     const next = await fetchSpeedtestStatus(settings)
@@ -485,6 +582,13 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const isClientStatic = (c: DhcpClient) =>
     !isClientBlacklisted(c) && Boolean(c.staticLease || c.leaseExpires === 'Static Lease')
 
+  const scheduledMacSet = new Set(
+    parental.config.clientSchedules.map((r) => r.mac.toUpperCase())
+  )
+  const isClientScheduled = (c: DhcpClient) => scheduledMacSet.has(c.mac.toUpperCase())
+  const getClientParentalState = (c: DhcpClient) =>
+    parental.clientStates[c.mac.toUpperCase()]
+
   const openEditModal = (client: DhcpClient) => {
     setEditingClient(client)
     setAliasInput(client.alias || '')
@@ -575,6 +679,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     if (clientFilter === 'static' && !isClientStatic(c)) return false
     if (clientFilter === 'blacklisted' && !isClientBlacklisted(c)) return false
     if (clientFilter === 'blocked' && c.blocked !== true) return false
+    if (clientFilter === 'scheduled' && !isClientScheduled(c)) return false
     if (clientFilter === 'untrusted' && c.trusted !== false) return false
     if (clientFilter === '5G' && c.band !== '5G') return false
     if (clientFilter === '2.4G' && c.band !== '2.4G') return false
@@ -795,6 +900,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const totalWhitelistedCount = staticLeases.length
   const blacklistedCount = blacklistEntries.length
   const blockedCount = clients.filter((c) => c.blocked === true).length
+  const scheduledClientsCount = clients.filter(isClientScheduled).length
   const untrustedCount = clients.filter((c) => c.trusted === false).length
   const unpinnedOnlineCount = clients.filter(
     (c) => c.active && !isClientStatic(c) && !isClientBlacklisted(c)
@@ -2306,6 +2412,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
       {/* TAB 1: DHCP Leases & Active Clients Table (default front-and-center) */}
       {networkTab === 'clients' && (
+      <div className="space-y-4">
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -2350,6 +2457,13 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   {
                     id: 'blocked',
                     label: blockedCount > 0 ? `Blocked (${blockedCount})` : 'Blocked',
+                  },
+                  {
+                    id: 'scheduled',
+                    label:
+                      scheduledClientsCount > 0
+                        ? `Scheduled (${scheduledClientsCount})`
+                        : 'Scheduled',
                   },
                   { id: 'untrusted', label: untrustedCount > 0 ? `Untrusted (${untrustedCount})` : 'Untrusted' },
                   { id: '5G', label: 'WiFi 5G' },
@@ -2572,6 +2686,12 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 const isMenuOpen =
                   actionMenu !== null &&
                   actionMenu.client.mac.toUpperCase() === client.mac.toUpperCase()
+                const parentalState = getClientParentalState(client)
+                const hasParentalSchedule = isClientScheduled(client)
+                const isBedtimeBlocked = Boolean(parentalState?.currentlyBlocked)
+                const isBedtimePaused =
+                  Boolean(parentalState?.overrideActive) &&
+                  (parentalState?.overrideUntil ?? 0) > parental.serverTimestamp
                 const hasRowActions = Boolean(
                   onSaveDeviceMeta ||
                     onBindStaticLease ||
@@ -2581,7 +2701,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     onTrustDevice ||
                     onUntrustDevice ||
                     onSetClientLimit ||
-                    onSetClientBlock
+                    onSetClientBlock ||
+                    true
                 )
                 return (
                   <tr
@@ -2633,6 +2754,32 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                                 Blocked ({client.blockMode === 'full' ? 'Full' : 'WAN'})
                               </span>
                             )}
+                            {!client.blocked && isBedtimeBlocked && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                                <Moon className="h-2.5 w-2.5" />
+                                Bedtime Block
+                              </span>
+                            )}
+                            {!client.blocked && !isBedtimeBlocked && isBedtimePaused && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <Clock className="h-2.5 w-2.5" />
+                                Schedule Paused
+                              </span>
+                            )}
+                            {!client.blocked &&
+                              !isBedtimeBlocked &&
+                              !isBedtimePaused &&
+                              hasParentalSchedule && (
+                                <button
+                                  type="button"
+                                  onClick={() => openParentalModalForClient(client)}
+                                  title="Edit parental bedtime schedule"
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                                >
+                                  <CalendarClock className="h-2.5 w-2.5" />
+                                  Scheduled
+                                </button>
+                              )}
                             {client.trusted === false && !client.blocked && (
                               <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
                                 <ShieldAlert className="h-2.5 w-2.5" />
@@ -3041,6 +3188,20 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
           )}
       </section>
+
+      {/* Per-Client Parental Schedules (Bedtime Rules) & Domain Blocking (#17) */}
+      <ParentalControlsPanel
+        parental={parental}
+        clients={clients}
+        routerLocalTime={snapshot.system.localTime}
+        busy={parentalBusy}
+        notice={parentalNotice}
+        onSaveConfig={handleSaveParental}
+        onOverrideClient={handleOverrideParental}
+        externalModalRequest={parentalModalRequest}
+        onClearExternalRequest={() => setParentalModalRequest(null)}
+      />
+      </div>
       )}
 
       {/* Confirm Turn OFF Port / Interface Modal */}
@@ -3295,6 +3456,28 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                       </div>
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setActionMenu(null)
+                      openParentalModalForClient(liveClient)
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-violet-500/10"
+                  >
+                    <CalendarClock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        {isClientScheduled(liveClient)
+                          ? 'Edit Bedtime Schedule'
+                          : 'Set Bedtime Schedule'}
+                      </div>
+                      <div className="text-[10.5px] text-slate-400">
+                        Recurring parental internet block window
+                      </div>
+                    </div>
+                  </button>
 
                   {onSetClientBlock &&
                     (liveClient.blocked ? (

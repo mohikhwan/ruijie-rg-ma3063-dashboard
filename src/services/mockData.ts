@@ -5,6 +5,10 @@ import type {
   DashboardSnapshot,
   DeviceIconKind,
   IpCamera,
+  ParentalCategoryId,
+  ParentalClientRuntimeState,
+  ParentalConfig,
+  ParentalResponse,
   QuickAppLink,
   TrafficHistoryResponse,
   TrafficQuotaConfig,
@@ -533,5 +537,160 @@ export function generateFallbackTrafficHistory(
       weeklyRange: { start: weeklyStartStr, end: todayStr },
       monthlyMonth: curMonthStr,
     },
+  }
+}
+
+export interface ParentalCategoryPreset {
+  id: ParentalCategoryId
+  label: string
+  description: string
+  domains: string[]
+}
+
+export const PARENTAL_CATEGORY_PRESETS: ParentalCategoryPreset[] = [
+  {
+    id: 'social_video',
+    label: 'Social Short Video',
+    description: 'TikTok & short-form video feeds',
+    domains: ['tiktok.com', 'tiktokv.com', 'tiktokcdn.com', 'musical.ly', 'douyin.com'],
+  },
+  {
+    id: 'gaming_portals',
+    label: 'Gaming Portals',
+    description: 'Roblox, Epic Games & Steam portals',
+    domains: ['roblox.com', 'rbxcdn.com', 'epicgames.com', 'steampowered.com', 'steamcommunity.com'],
+  },
+  {
+    id: 'streaming',
+    label: 'Video Streaming',
+    description: 'Netflix, Twitch & Disney+',
+    domains: ['netflix.com', 'twitch.tv', 'disneyplus.com'],
+  },
+  {
+    id: 'adult_safe',
+    label: 'Adult Content Filter',
+    description: 'Common adult sites (DNS block)',
+    domains: ['pornhub.com', 'xvideos.com', 'xnxx.com', 'redtube.com', 'xhamster.com', 'onlyfans.com'],
+  },
+]
+
+function parseHhmmToMin(s: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s)
+  if (!m) return null
+  const hh = Number(m[1])
+  const mm = Number(m[2])
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null
+  return hh * 60 + mm
+}
+
+export function evaluateParentalRuntimeLocal(
+  config: ParentalConfig,
+  now = new Date()
+): Omit<ParentalResponse, 'source'> {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const localTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(
+    now.getHours()
+  )}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+  const nowTs = Math.floor(now.getTime() / 1000)
+  const nowMin = now.getHours() * 60 + now.getMinutes()
+  const nowWday = now.getDay()
+
+  const clientStates: Record<string, ParentalClientRuntimeState> = {}
+  const activeSet = new Set<string>()
+
+  for (const rule of config.clientSchedules) {
+    const mac = rule.mac.toUpperCase()
+    const st: ParentalClientRuntimeState = clientStates[mac] ?? {
+      mac,
+      currentlyBlocked: false,
+      activeRuleIds: [],
+      overrideActive: false,
+      overrideUntil: 0,
+    }
+    if (rule.overrideUntil > nowTs) {
+      st.overrideActive = true
+      if (rule.overrideUntil > st.overrideUntil) st.overrideUntil = rule.overrideUntil
+    }
+    if (rule.enabled && rule.overrideUntil <= nowTs) {
+      const sMin = parseHhmmToMin(rule.startTime)
+      const eMin = parseHhmmToMin(rule.endTime)
+      if (sMin !== null && eMin !== null && sMin !== eMin) {
+        let inWindow = false
+        if (sMin < eMin) {
+          inWindow = nowMin >= sMin && nowMin < eMin && rule.days.includes(nowWday)
+        } else {
+          if (nowMin >= sMin) {
+            inWindow = rule.days.includes(nowWday)
+          } else if (nowMin < eMin) {
+            const prevDay = (nowWday + 6) % 7
+            inWindow = rule.days.includes(prevDay)
+          }
+        }
+        if (inWindow) {
+          st.currentlyBlocked = true
+          st.activeRuleIds.push(rule.id)
+          activeSet.add(mac)
+        }
+      }
+    }
+    clientStates[mac] = st
+  }
+
+  const effDomains = new Set<string>()
+  if (config.domainBlockingEnabled) {
+    for (const catId of config.enabledCategories) {
+      const preset = PARENTAL_CATEGORY_PRESETS.find((p) => p.id === catId)
+      preset?.domains.forEach((d) => effDomains.add(d))
+    }
+    for (const d of config.blockedDomains) {
+      effDomains.add(d)
+    }
+  }
+
+  return {
+    config,
+    localTime,
+    serverTimestamp: nowTs,
+    activeBlockedMacs: Array.from(activeSet),
+    clientStates,
+    effectiveDomainCount: effDomains.size,
+  }
+}
+
+export const DEFAULT_DEMO_PARENTAL_CONFIG: ParentalConfig = {
+  clientSchedules: [
+    {
+      id: 'rule-kids-ipad-bedtime',
+      mac: '3C:A6:F6:10:8B:44',
+      label: 'Kids iPad Bedtime',
+      enabled: true,
+      days: [0, 1, 2, 3, 4],
+      startTime: '21:30',
+      endTime: '06:30',
+      overrideUntil: 0,
+    },
+    {
+      id: 'rule-ps5-study',
+      mac: '48:E7:DA:55:02:19',
+      label: 'PS5 Study Hours',
+      enabled: true,
+      days: [1, 2, 3, 4, 5],
+      startTime: '16:00',
+      endTime: '19:30',
+      overrideUntil: 0,
+    },
+  ],
+  blockedDomains: ['example-distraction.com', 'shorts-feed.example.net'],
+  enabledCategories: ['adult_safe'],
+  domainBlockingEnabled: true,
+}
+
+export function generateFallbackParentalResponse(
+  configOverride?: ParentalConfig
+): ParentalResponse {
+  const cfg = configOverride ?? DEFAULT_DEMO_PARENTAL_CONFIG
+  return {
+    source: 'fallback',
+    ...evaluateParentalRuntimeLocal(cfg),
   }
 }
