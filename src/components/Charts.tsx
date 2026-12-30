@@ -1,4 +1,5 @@
-import React from 'react'
+import React, { useState } from 'react'
+import { formatBytes, formatBytesCompact } from '../utils/format'
 
 interface SparklineProps {
   values: number[]
@@ -215,6 +216,224 @@ export const RingGauge: React.FC<RingGaugeProps> = ({
             {sublabel}
           </span>
         )}
+      </div>
+    </div>
+  )
+}
+
+export interface TrafficBarPoint {
+  key: string
+  label: string
+  fullLabel: string
+  rxBytes: number
+  txBytes: number
+}
+
+interface StackedTrafficBarChartProps {
+  points: TrafficBarPoint[]
+  height?: number
+  emptyMessage?: string
+}
+
+export const StackedTrafficBarChart: React.FC<StackedTrafficBarChartProps> = ({
+  points,
+  height = 196,
+  emptyMessage = 'No recorded traffic data yet.',
+}) => {
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+
+  const totals = points.map((p) => p.rxBytes + p.txBytes)
+  const maxVal = Math.max(...totals, 1)
+  const hasData = totals.some((t) => t > 0)
+
+  const activePoint =
+    points.find((p) => p.key === selectedKey) ?? (points.length > 0 ? points[points.length - 1] : null)
+
+  if (points.length === 0) {
+    return (
+      <div className="glass-inset flex h-44 items-center justify-center rounded-2xl text-xs text-slate-400">
+        {emptyMessage}
+      </div>
+    )
+  }
+
+  const leftPad = 46
+  const rightPad = 12
+  const topPad = 12
+  const bottomPad = 26
+  const plotHeight = Math.max(80, height - topPad - bottomPad)
+  const minBarSlot = points.length > 16 ? 22 : 44
+  const svgWidth = Math.max(560, leftPad + rightPad + points.length * minBarSlot)
+  const plotWidth = svgWidth - leftPad - rightPad
+  const slotWidth = plotWidth / points.length
+  const barWidth = Math.max(8, Math.min(28, slotWidth * 0.62))
+  const labelEvery = points.length > 20 ? 3 : points.length > 12 ? 2 : 1
+
+  const gridTicks = [0, 0.25, 0.5, 0.75, 1]
+
+  return (
+    <div className="space-y-2.5">
+      {/* Interactive detail bar for hovered/tapped period */}
+      <div className="glass-inset flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-100">
+            {activePoint ? activePoint.fullLabel : '—'}
+          </span>
+          {selectedKey === null && activePoint && (
+            <span className="rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-white/10 dark:text-slate-400">
+              Latest
+            </span>
+          )}
+        </div>
+        {activePoint ? (
+          <div className="font-mono-tabular flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]">
+            <span className="inline-flex items-center gap-1.5 text-sky-600 dark:text-sky-400">
+              <span className="h-2 w-2 rounded-full bg-sky-500" />
+              RX <strong>{formatBytes(activePoint.rxBytes)}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400">
+              <span className="h-2 w-2 rounded-full bg-indigo-500" />
+              TX <strong>{formatBytes(activePoint.txBytes)}</strong>
+            </span>
+            <span className="font-semibold text-slate-800 dark:text-slate-100">
+              Total {formatBytes(activePoint.rxBytes + activePoint.txBytes)}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Scrollable responsive SVG canvas */}
+      <div className="overflow-x-auto pb-1">
+        <svg
+          viewBox={`0 0 ${svgWidth} ${height}`}
+          className="w-full select-none"
+          style={{ minWidth: points.length > 16 ? 560 : 380, height }}
+          role="img"
+          aria-label="WAN bandwidth usage stacked bar chart"
+        >
+          <defs>
+            <linearGradient id="wanBarRx" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.95" />
+              <stop offset="100%" stopColor="#0284c7" stopOpacity="0.88" />
+            </linearGradient>
+            <linearGradient id="wanBarTx" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#818cf8" stopOpacity="0.95" />
+              <stop offset="100%" stopColor="#4f46e5" stopOpacity="0.88" />
+            </linearGradient>
+          </defs>
+
+          {/* Horizontal gridlines + Y-axis labels */}
+          {gridTicks.map((ratio) => {
+            const y = topPad + plotHeight * (1 - ratio)
+            const tickBytes = hasData ? maxVal * ratio : 0
+            return (
+              <g key={ratio}>
+                <line
+                  x1={leftPad}
+                  x2={svgWidth - rightPad}
+                  y1={y}
+                  y2={y}
+                  stroke="currentColor"
+                  strokeOpacity={ratio === 0 ? 0.14 : 0.07}
+                  strokeDasharray={ratio === 0 ? undefined : '4 4'}
+                />
+                <text
+                  x={leftPad - 6}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  className="fill-slate-400 font-mono text-[9.5px]"
+                >
+                  {formatBytesCompact(tickBytes)}
+                </text>
+              </g>
+            )
+          })}
+
+          {/* Stacked RX (bottom) + TX (top) bars */}
+          {points.map((pt, idx) => {
+            const total = pt.rxBytes + pt.txBytes
+            const cx = leftPad + idx * slotWidth + slotWidth / 2
+            const bx = cx - barWidth / 2
+            const totalH = hasData ? Math.max(total > 0 ? 2 : 0, (total / maxVal) * plotHeight) : 0
+            const rxH = total > 0 ? (pt.rxBytes / total) * totalH : 0
+            const txH = Math.max(0, totalH - rxH)
+            const yBottom = topPad + plotHeight
+            const yRx = yBottom - rxH
+            const yTx = yRx - txH
+            const isSelected = activePoint?.key === pt.key
+            const showTick = idx % labelEvery === 0 || idx === points.length - 1
+
+            return (
+              <g
+                key={pt.key}
+                className="cursor-pointer"
+                onMouseEnter={() => setSelectedKey(pt.key)}
+                onClick={() => setSelectedKey(pt.key)}
+              >
+                {/* Hover hit area */}
+                <rect
+                  x={leftPad + idx * slotWidth}
+                  y={topPad}
+                  width={slotWidth}
+                  height={plotHeight + bottomPad}
+                  fill={isSelected ? 'currentColor' : 'transparent'}
+                  fillOpacity={isSelected ? 0.05 : 0}
+                  rx={4}
+                />
+
+                {totalH > 0 ? (
+                  <>
+                    <rect
+                      x={bx}
+                      y={yRx}
+                      width={barWidth}
+                      height={Math.max(0.5, rxH)}
+                      rx={txH < 1 ? 3 : 0}
+                      fill="url(#wanBarRx)"
+                      opacity={isSelected ? 1 : 0.84}
+                    />
+                    {txH > 0.5 && (
+                      <rect
+                        x={bx}
+                        y={yTx}
+                        width={barWidth}
+                        height={txH}
+                        rx={3}
+                        fill="url(#wanBarTx)"
+                        opacity={isSelected ? 1 : 0.86}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <rect
+                    x={bx}
+                    y={yBottom - 2}
+                    width={barWidth}
+                    height={2}
+                    rx={1}
+                    fill="currentColor"
+                    fillOpacity={0.12}
+                  />
+                )}
+
+                {showTick && (
+                  <text
+                    x={cx}
+                    y={height - 7}
+                    textAnchor="middle"
+                    className={`font-mono text-[9.5px] ${
+                      isSelected
+                        ? 'fill-sky-600 font-semibold dark:fill-sky-400'
+                        : 'fill-slate-400'
+                    }`}
+                  >
+                    {pt.label}
+                  </text>
+                )}
+              </g>
+            )
+          })}
+        </svg>
       </div>
     </div>
   )

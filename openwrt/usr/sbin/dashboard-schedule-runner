@@ -344,6 +344,9 @@ if cmd == "reboot" then
 		os.exit(0)
 	end
 	log_msg(string.format("Executing scheduled router reboot (uptime %.0fs)", up))
+	if read_file("/usr/sbin/dashboard-traffic-collector") then
+		os.execute("lua /usr/sbin/dashboard-traffic-collector flush </dev/null >/dev/null 2>&1")
+	end
 	os.execute("sync && reboot")
 elseif cmd == "led_off" then
 	apply_led_off()

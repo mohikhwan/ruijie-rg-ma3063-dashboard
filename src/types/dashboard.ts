@@ -383,6 +383,7 @@ export type AlertTemplateKey =
   | 'wan_ip_changed'
   | 'isp_degraded'
   | 'isp_recovered'
+  | 'wan_fup_warning'
   | 'unknown_device_joined'
   | 'unknown_device_left'
 
@@ -485,4 +486,88 @@ export interface DashboardSettings {
   pollIntervalMs: number
   hidePublicIp: boolean
   quickApps: QuickAppLink[]
+}
+
+export interface TrafficQuotaConfig {
+  enabled: boolean
+  monthlyLimitGb: number
+  resetDay: number
+  warnPercent: number
+  alertEnabled: boolean
+  lastAlertCycle?: string
+}
+
+export interface WanDailyPoint {
+  date: string
+  rxBytes: number
+  txBytes: number
+}
+
+export interface WanMonthlyPoint {
+  month: string
+  rxBytes: number
+  txBytes: number
+}
+
+export interface TrafficCycleSummary {
+  cycleStart: string
+  cycleEnd: string
+  daysElapsed: number
+  totalDays: number
+  todayRxBytes: number
+  todayTxBytes: number
+  todayTotalBytes: number
+  cycleRxBytes: number
+  cycleTxBytes: number
+  cycleTotalBytes: number
+  dailyAvgBytes: number
+  projectedBytes: number
+  quotaPercent: number
+}
+
+export type ClientTrafficPeriod = 'daily' | 'weekly' | 'monthly'
+
+export interface ClientTrafficEntry {
+  mac: string
+  hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  ip: string
+  active: boolean
+  trusted?: boolean
+  connectionType?: 'wifi' | 'lan'
+  band?: string
+  port?: number
+  rxBytes: number
+  txBytes: number
+  totalBytes: number
+  sharePercent: number
+}
+
+export interface ClientAccountingMeta {
+  engine: string
+  offloadDetected: boolean
+  offloadType?: string
+  offloadNote?: string
+  trackedClients: number
+  dailyDate: string
+  weeklyRange: { start: string; end: string }
+  monthlyMonth: string
+}
+
+export interface TrafficHistoryResponse {
+  source: 'live' | 'fallback'
+  wanDevice: string
+  updatedAt: string
+  lastFlushedAt: string
+  quota: TrafficQuotaConfig
+  summary: TrafficCycleSummary
+  daily: WanDailyPoint[]
+  monthly: WanMonthlyPoint[]
+  clients: {
+    daily: ClientTrafficEntry[]
+    weekly: ClientTrafficEntry[]
+    monthly: ClientTrafficEntry[]
+  }
+  clientAccounting: ClientAccountingMeta
 }

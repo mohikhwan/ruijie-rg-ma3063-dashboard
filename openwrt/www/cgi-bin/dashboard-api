@@ -26,6 +26,9 @@ local CFG = {
 	SPEEDTEST_STATE_FILE = "/tmp/dashboard-speedtest.json",
 	SPEEDTEST_CANCEL_FILE = "/tmp/dashboard-speedtest.cancel",
 	SPEEDTEST_HISTORY_FILE = "/etc/dashboard/speedtest-history.json",
+	TRAFFIC_HISTORY_FILE = "/etc/dashboard/traffic-history.json",
+	TRAFFIC_LIVE_FILE = "/tmp/dashboard-traffic-live.json",
+	TRAFFIC_COLLECTOR_BIN = "/usr/sbin/dashboard-traffic-collector",
 	SCHEDULE_RUNNER_BIN = "/usr/sbin/dashboard-schedule-runner",
 	UPDATER_BIN = "/usr/sbin/dashboard-updater",
 	UPDATE_STATE_FILE = "/tmp/dashboard-update-state.json",
@@ -93,7 +96,7 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands", "daily", "weekly", "monthly" }
 
 local SCHED = {}
 
@@ -1951,6 +1954,9 @@ if action == "reconnect_wan" then
 end
 
 if action == "reboot_router" then
+	if read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		os.execute("lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " flush </dev/null >/dev/null 2>&1")
+	end
 	os.execute("(sleep 2; reboot) >/dev/null 2>&1 &")
 	send_json({ ok = true, message = "Router reboot scheduled in 2 seconds" })
 	os.exit(0)
@@ -1966,6 +1972,8 @@ if action == "export_backup" then
 	local client_policies = read_json(CFG.CLIENT_POLICIES_FILE)
 	local port_states = read_json(CFG.PORT_STATE_FILE)
 	local speedtest_history = read_json(CFG.SPEEDTEST_HISTORY_FILE)
+	local traffic_hist = read_json(CFG.TRAFFIC_HISTORY_FILE)
+	local traffic_quota = (type(traffic_hist) == "table" and type(traffic_hist.quota) == "table") and traffic_hist.quota or nil
 	local static_leases, _, ignored_hosts = read_dhcp_hosts()
 	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
 	send_json({
@@ -1981,6 +1989,7 @@ if action == "export_backup" then
 		clientPolicies = client_policies,
 		portStates = port_states,
 		speedtestHistory = speedtest_history,
+		trafficQuota = traffic_quota,
 		staticLeases = static_leases,
 		dhcpAcl = {
 			mode = dhcp_acl.mode,
@@ -2052,6 +2061,18 @@ if action == "import_backup" then
 		write_file(CFG.SPEEDTEST_HISTORY_FILE, fix_empty_arrays(cjson.encode(parsed.speedtestHistory)))
 		restored[#restored + 1] = "speedtestHistory"
 	end
+	if type(parsed.trafficQuota) == "table" then
+		if read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+			local qjson = cjson.encode(parsed.trafficQuota)
+			os.execute("printf '%s' " .. shell_quote(qjson) .. " | lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " save-quota >/dev/null 2>&1")
+		else
+			local th = read_json(CFG.TRAFFIC_HISTORY_FILE)
+			if type(th) ~= "table" then th = { version = 1, daily = {}, monthly = {}, clientsDaily = {}, clientsMonthly = {} } end
+			th.quota = parsed.trafficQuota
+			write_file(CFG.TRAFFIC_HISTORY_FILE, fix_empty_arrays(cjson.encode(th)))
+		end
+		restored[#restored + 1] = "trafficQuota"
+	end
 	if type(parsed.schedules) == "table" then
 		local valid_sched = SCHED.validate(parsed.schedules)
 		if valid_sched then
@@ -2106,6 +2127,93 @@ if action == "import_backup" then
 	end
 	os.remove(CFG.PROBE_CACHE_FILE)
 	send_json({ ok = true, restored = restored })
+	os.exit(0)
+end
+
+if action == "get_traffic_history" then
+	if not read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		send_json({
+			ok = false,
+			error = "Traffic collector (" .. CFG.TRAFFIC_COLLECTOR_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local out = run_cmd("lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " dump </dev/null 2>/dev/null")
+	local ok_t, parsed_t = pcall(cjson.decode, out)
+	if ok_t and type(parsed_t) == "table" then
+		send_json(parsed_t)
+	else
+		send_json({ ok = false, error = "Failed to read WAN & per-client traffic history" }, "500 Internal Server Error")
+	end
+	os.exit(0)
+end
+
+if action == "save_traffic_quota" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok_b, parsed_b = pcall(cjson.decode, body)
+	if not ok_b or type(parsed_b) ~= "table" then
+		send_json({ ok = false, error = "Invalid quota JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local limit_gb = tonumber(parsed_b.monthlyLimitGb)
+	local reset_day = tonumber(parsed_b.resetDay)
+	local warn_pct = tonumber(parsed_b.warnPercent)
+	if limit_gb and (limit_gb < 1 or limit_gb > 1000000) then
+		send_json({ ok = false, error = "Monthly FUP limit must be between 1 GB and 1,000,000 GB" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if reset_day and (reset_day < 1 or reset_day > 28 or math.floor(reset_day) ~= reset_day) then
+		send_json({ ok = false, error = "Billing cycle reset day must be an integer between 1 and 28" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if warn_pct and (warn_pct < 50 or warn_pct > 99) then
+		send_json({ ok = false, error = "Warning threshold must be between 50% and 99%" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if not read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		send_json({
+			ok = false,
+			error = "Traffic collector (" .. CFG.TRAFFIC_COLLECTOR_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local out = run_cmd("printf '%s' " .. shell_quote(body) .. " | lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " save-quota 2>/dev/null")
+	os.execute("sync")
+	local ok_r, res_r = pcall(cjson.decode, out)
+	if ok_r and type(res_r) == "table" and res_r.ok == true then
+		send_json(res_r)
+	else
+		send_json({ ok = false, error = (type(res_r) == "table" and res_r.error) or "Failed to save FUP quota settings" }, "500 Internal Server Error")
+	end
+	os.exit(0)
+end
+
+if action == "reset_traffic_history" then
+	if not read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		send_json({
+			ok = false,
+			error = "Traffic collector (" .. CFG.TRAFFIC_COLLECTOR_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local scope = "all"
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if len > 0 then
+		local body = io.stdin:read(len) or ""
+		local ok_b, parsed_b = pcall(cjson.decode, body)
+		if ok_b and type(parsed_b) == "table" and (parsed_b.scope == "wan" or parsed_b.scope == "clients" or parsed_b.scope == "all") then
+			scope = parsed_b.scope
+		end
+	end
+	local out = run_cmd("lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " reset " .. scope .. " </dev/null 2>/dev/null")
+	os.execute("sync")
+	local ok_r, res_r = pcall(cjson.decode, out)
+	if ok_r and type(res_r) == "table" and res_r.ok == true then
+		send_json(res_r)
+	else
+		send_json({ ok = false, error = "Failed to reset traffic history" }, "500 Internal Server Error")
+	end
 	os.exit(0)
 end
 

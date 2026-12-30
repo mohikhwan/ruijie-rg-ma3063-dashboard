@@ -13,6 +13,8 @@ import type {
   RouterSchedulesConfig,
   RouterSchedulesResponse,
   SpeedtestStatus,
+  TrafficHistoryResponse,
+  TrafficQuotaConfig,
 } from '../types/dashboard'
 import { buildDefaultTemplates, hydrateAlertTemplates } from '../utils/alertTemplates'
 import {
@@ -20,6 +22,7 @@ import {
   INITIAL_CAMERAS,
   INITIAL_SERVERS,
   generateFallbackSnapshot,
+  generateFallbackTrafficHistory,
   triggerFallbackRamRelease,
 } from './mockData'
 
@@ -1461,6 +1464,145 @@ export const EMPTY_SPEEDTEST_STATUS: SpeedtestStatus = {
   testedAt: '',
   error: '',
   history: [],
+}
+
+export const DEFAULT_TRAFFIC_QUOTA: TrafficQuotaConfig = {
+  enabled: false,
+  monthlyLimitGb: 1000,
+  resetDay: 1,
+  warnPercent: 80,
+  alertEnabled: true,
+  lastAlertCycle: '',
+}
+
+let fallbackQuotaState: Partial<TrafficQuotaConfig> | undefined
+let fallbackClearedScope: 'all' | 'wan' | 'clients' | null = null
+
+export async function fetchTrafficHistory(
+  settings: DashboardSettings
+): Promise<TrafficHistoryResponse> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=get_traffic_history`,
+      { headers: { Accept: 'application/json' } },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (
+      parseError ||
+      !res.ok ||
+      isOutdatedActionFallback(res, data) ||
+      !Array.isArray(data.daily)
+    ) {
+      return generateFallbackTrafficHistory(fallbackQuotaState, fallbackClearedScope)
+    }
+    const parsed = data as Partial<TrafficHistoryResponse>
+    const fallback = generateFallbackTrafficHistory()
+    return {
+      source: 'live',
+      wanDevice: typeof parsed.wanDevice === 'string' ? parsed.wanDevice : fallback.wanDevice,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : fallback.updatedAt,
+      lastFlushedAt: typeof parsed.lastFlushedAt === 'string' ? parsed.lastFlushedAt : '',
+      quota: {
+        ...DEFAULT_TRAFFIC_QUOTA,
+        ...(parsed.quota || {}),
+      },
+      summary: {
+        ...fallback.summary,
+        ...(parsed.summary || {}),
+      },
+      daily: Array.isArray(parsed.daily) ? parsed.daily : [],
+      monthly: Array.isArray(parsed.monthly) ? parsed.monthly : [],
+      clients: {
+        daily: Array.isArray(parsed.clients?.daily) ? parsed.clients.daily : [],
+        weekly: Array.isArray(parsed.clients?.weekly) ? parsed.clients.weekly : [],
+        monthly: Array.isArray(parsed.clients?.monthly) ? parsed.clients.monthly : [],
+      },
+      clientAccounting: {
+        ...fallback.clientAccounting,
+        ...(parsed.clientAccounting || {}),
+      },
+    }
+  } catch {
+    return generateFallbackTrafficHistory(fallbackQuotaState, fallbackClearedScope)
+  }
+}
+
+export async function saveTrafficQuota(
+  settings: DashboardSettings,
+  quota: TrafficQuotaConfig,
+  isFallbackPreview = false
+): Promise<{ ok: boolean; quota?: TrafficQuotaConfig; error?: string }> {
+  if (isFallbackPreview) {
+    fallbackQuotaState = { ...quota }
+    return { ok: true, quota }
+  }
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=save_traffic_quota`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(quota),
+      },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        quota: (data.quota as TrafficQuotaConfig | undefined) ?? quota,
+      }
+    }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to save FUP quota settings (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function resetTrafficHistory(
+  settings: DashboardSettings,
+  scope: 'all' | 'wan' | 'clients' = 'all',
+  isFallbackPreview = false
+): Promise<{ ok: boolean; error?: string }> {
+  if (isFallbackPreview) {
+    fallbackClearedScope =
+      fallbackClearedScope && fallbackClearedScope !== scope ? 'all' : scope
+    return { ok: true }
+  }
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=reset_traffic_history`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ scope }),
+      },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to reset traffic history (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
 }
 
 export async function fetchSpeedtestStatus(settings: DashboardSettings): Promise<SpeedtestStatus> {

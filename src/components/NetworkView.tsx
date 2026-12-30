@@ -60,6 +60,7 @@ import {
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
 import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
+import { TrafficHistoryCard } from './TrafficHistoryCard'
 
 interface NetworkViewProps {
   snapshot: DashboardSnapshot
@@ -1522,6 +1523,9 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               height={165}
             />
           </section>
+
+          {/* WAN Bandwidth History, ISP FUP Quota & Per-Client Bandwidth Usage */}
+          <TrafficHistoryCard settings={settings} searchQuery={searchQuery} />
 
           {/* On-Demand WAN Speedtest (Native Multi-Stream Router Measurement) */}
           <section className="glass-panel rounded-3xl p-5 sm:p-6">

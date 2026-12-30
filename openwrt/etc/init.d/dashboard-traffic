@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+# Ruijie RG-MA3063 WAN & Per-Client Bandwidth History Service
+# - Boot: initializes per-client iptables accounting chain and ensures 5-min RAM cron sampling.
+# - Shutdown/Reboot: flushes RAM traffic deltas cleanly to /etc/dashboard/traffic-history.json.
+
+START=97
+STOP=05
+
+CRONTAB_FILE="/etc/crontabs/root"
+COLLECTOR_BIN="/usr/sbin/dashboard-traffic-collector"
+
+ensure_traffic_cron() {
+	mkdir -p /etc/crontabs
+	if [ ! -f "$CRONTAB_FILE" ] || ! grep -q "dashboard-traffic-collector" "$CRONTAB_FILE"; then
+		echo "*/5 * * * * $COLLECTOR_BIN sample # dashboard-traffic" >> "$CRONTAB_FILE"
+		/etc/init.d/cron reload >/dev/null 2>&1 || true
+	fi
+}
+
+start() {
+	if [ -x "$COLLECTOR_BIN" ]; then
+		ensure_traffic_cron
+		"$COLLECTOR_BIN" init >/dev/null 2>&1 &
+	fi
+}
+
+stop() {
+	if [ -x "$COLLECTOR_BIN" ]; then
+		"$COLLECTOR_BIN" flush >/dev/null 2>&1 || true
+	fi
+}
