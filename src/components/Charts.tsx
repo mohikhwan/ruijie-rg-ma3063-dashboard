@@ -1,24 +1,33 @@
-import React, { useState } from 'react'
-import { formatBytes, formatBytesCompact } from '../utils/format'
+import React, { useId, useState } from 'react'
+import { formatBytes, formatBytesCompact, formatMbps } from '../utils/format'
 
 interface SparklineProps {
   values: number[]
+  labels?: string[]
+  unit?: string
   color?: string
   height?: number
   max?: number
   min?: number
   fillOpacity?: number
+  interactive?: boolean
 }
 
 export const Sparkline: React.FC<SparklineProps> = ({
   values,
+  labels,
+  unit = '',
   color = '#0ea5e9',
   height = 44,
   max,
   min = 0,
   fillOpacity = 0.16,
+  interactive = true,
 }) => {
-  const safeValues = values.length > 1 ? values : [0, ...values, 0]
+  const uid = useId().replace(/:/g, '')
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const hasRealValues = values.length > 0
+  const safeValues = values.length > 1 ? values : values.length === 1 ? [values[0], values[0]] : [0, 0]
   const width = 200
   const peak = max !== undefined ? max : Math.max(...safeValues, 1)
   const floor = Math.min(min, ...safeValues)
@@ -26,7 +35,7 @@ export const Sparkline: React.FC<SparklineProps> = ({
   const padY = 4
 
   const points = safeValues.map((val, idx) => {
-    const x = (idx / (safeValues.length - 1)) * width
+    const x = (idx / Math.max(safeValues.length - 1, 1)) * width
     const y = height - padY - ((val - floor) / range) * (height - padY * 2)
     return { x, y }
   })
@@ -36,59 +45,128 @@ export const Sparkline: React.FC<SparklineProps> = ({
     .join(' ')
 
   const areaPath = `${linePath} L ${width} ${height} L 0 ${height} Z`
-  const gradId = `spark-${color.replace(/[^a-zA-Z0-9]/g, '')}-${height}`
+  const gradId = `spark-${uid}`
+
+  const handlePointerX = (clientX: number, rect: DOMRect) => {
+    if (!interactive || !hasRealValues || rect.width <= 0) return
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    const idx = Math.round(ratio * (safeValues.length - 1))
+    setHoverIdx(idx)
+  }
+
+  const activeIdx = hoverIdx !== null && hoverIdx < safeValues.length ? hoverIdx : null
+  const activeVal = activeIdx !== null ? safeValues[activeIdx] : null
+  const activePct = activeIdx !== null ? (activeIdx / Math.max(safeValues.length - 1, 1)) * 100 : 0
+  const activeYPct =
+    activeIdx !== null ? (points[activeIdx].y / Math.max(height, 1)) * 100 : 50
+  const activeLabel =
+    activeIdx !== null
+      ? labels?.[Math.min(activeIdx, Math.max(0, (labels?.length ?? 1) - 1))]
+      : undefined
 
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      className="w-full overflow-visible"
+    <div
+      className={`relative select-none ${interactive && hasRealValues ? 'cursor-crosshair' : ''}`}
       style={{ height }}
-      preserveAspectRatio="none"
+      onMouseMove={(e) => handlePointerX(e.clientX, e.currentTarget.getBoundingClientRect())}
+      onMouseLeave={() => setHoverIdx(null)}
+      onTouchMove={(e) => {
+        const touch = e.touches[0]
+        if (touch) handlePointerX(touch.clientX, e.currentTarget.getBoundingClientRect())
+      }}
+      onTouchEnd={() => setHoverIdx(null)}
     >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity={fillOpacity} />
-          <stop offset="100%" stopColor={color} stopOpacity={0} />
-        </linearGradient>
-      </defs>
-      <path d={areaPath} fill={`url(#${gradId})`} />
-      <path
-        d={linePath}
-        fill="none"
-        stroke={color}
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        vectorEffect="non-scaling-stroke"
-      />
-      {points.length > 0 && (
-        <circle
-          cx={points[points.length - 1].x}
-          cy={points[points.length - 1].y}
-          r="3"
-          fill={color}
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-full w-full overflow-visible"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity={fillOpacity} />
+            <stop offset="100%" stopColor={color} stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        <path d={areaPath} fill={`url(#${gradId})`} />
+        <path
+          d={linePath}
+          fill="none"
+          stroke={color}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
         />
+      </svg>
+
+      {activeIdx !== null && activeVal !== null && (
+        <>
+          <div
+            className="pointer-events-none absolute top-0 bottom-0 border-l border-dashed border-slate-400/60 dark:border-slate-500/60"
+            style={{ left: `${activePct}%` }}
+          />
+          <span
+            className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-white dark:ring-slate-900"
+            style={{ left: `${activePct}%`, top: `${activeYPct}%`, backgroundColor: color }}
+          />
+          <div
+            className="pointer-events-none absolute -top-2 z-20 -translate-y-full whitespace-nowrap rounded-xl border border-slate-200/90 bg-white/95 px-2.5 py-1 text-[10.5px] shadow-lg backdrop-blur-md dark:border-white/15 dark:bg-slate-900/95"
+            style={
+              activePct > 60
+                ? { right: `${Math.max(0, 100 - activePct)}%` }
+                : { left: `${activePct}%` }
+            }
+          >
+            <div className="flex items-center gap-2 font-mono-tabular">
+              {activeLabel && (
+                <span className="text-[10px] text-slate-400">{activeLabel}</span>
+              )}
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {Number.isInteger(activeVal) ? activeVal : activeVal.toFixed(1)}
+                {unit}
+              </span>
+            </div>
+          </div>
+        </>
       )}
-    </svg>
+    </div>
   )
 }
 
 interface DualAreaChartProps {
   rxValues: number[]
   txValues: number[]
+  times?: string[]
   height?: number
+  interactive?: boolean
 }
 
 export const DualThroughputChart: React.FC<DualAreaChartProps> = ({
   rxValues,
   txValues,
+  times,
   height = 128,
+  interactive = true,
 }) => {
-  const count = Math.max(rxValues.length, txValues.length, 2)
-  const rx = rxValues.length > 1 ? rxValues : [0, 0]
-  const tx = txValues.length > 1 ? txValues : [0, 0]
+  const uid = useId().replace(/:/g, '')
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const rawCount = Math.max(rxValues.length, txValues.length)
+  const hasRealData = rawCount > 0
+  const rx =
+    rxValues.length > 1
+      ? rxValues
+      : rxValues.length === 1
+        ? [rxValues[0], rxValues[0]]
+        : [0, 0]
+  const tx =
+    txValues.length > 1
+      ? txValues
+      : txValues.length === 1
+        ? [txValues[0], txValues[0]]
+        : [0, 0]
+  const count = Math.max(rx.length, tx.length, 2)
   const width = 460
-  const maxVal = Math.max(...rx, ...tx, 10) * 1.15
+  const maxVal = Math.max(...rx, ...tx, 1) * 1.15
   const padY = 8
 
   const buildPath = (arr: number[]) => {
@@ -101,62 +179,155 @@ export const DualThroughputChart: React.FC<DualAreaChartProps> = ({
       .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
       .join(' ')
     const area = `${line} L ${width} ${height} L 0 ${height} Z`
-    return { line, area }
+    return { pts, line, area }
   }
 
   const rxPaths = buildPath(rx)
   const txPaths = buildPath(tx)
+  const rxGradId = `rxGrad-${uid}`
+  const txGradId = `txGrad-${uid}`
+
+  const handlePointerX = (clientX: number, rect: DOMRect) => {
+    if (!interactive || !hasRealData || rect.width <= 0) return
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    const idx = Math.round(ratio * (count - 1))
+    setHoverIdx(idx)
+  }
+
+  const activeIdx = hoverIdx !== null && hoverIdx < count ? hoverIdx : null
+  const activeRx = activeIdx !== null ? (rx[activeIdx] ?? 0) : 0
+  const activeTx = activeIdx !== null ? (tx[activeIdx] ?? 0) : 0
+  const activePct = activeIdx !== null ? (activeIdx / Math.max(count - 1, 1)) * 100 : 0
+  const activeRxYPct =
+    activeIdx !== null ? ((rxPaths.pts[activeIdx]?.y ?? height) / Math.max(height, 1)) * 100 : 100
+  const activeTxYPct =
+    activeIdx !== null ? ((txPaths.pts[activeIdx]?.y ?? height) / Math.max(height, 1)) * 100 : 100
+  const activeTime =
+    activeIdx !== null
+      ? times?.[Math.min(activeIdx, Math.max(0, (times?.length ?? 1) - 1))] ||
+        `Sample #${activeIdx + 1}`
+      : ''
 
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      className="w-full overflow-visible"
+    <div
+      className={`relative select-none ${interactive && hasRealData ? 'cursor-crosshair' : ''}`}
       style={{ height }}
-      preserveAspectRatio="none"
+      onMouseMove={(e) => handlePointerX(e.clientX, e.currentTarget.getBoundingClientRect())}
+      onMouseLeave={() => setHoverIdx(null)}
+      onTouchMove={(e) => {
+        const touch = e.touches[0]
+        if (touch) handlePointerX(touch.clientX, e.currentTarget.getBoundingClientRect())
+      }}
+      onTouchEnd={() => setHoverIdx(null)}
     >
-      <defs>
-        <linearGradient id="rxGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.26" />
-          <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id="txGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#6366f1" stopOpacity="0.22" />
-          <stop offset="100%" stopColor="#6366f1" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      {[0.25, 0.5, 0.75].map((ratio) => (
-        <line
-          key={ratio}
-          x1={0}
-          x2={width}
-          y1={height * ratio}
-          y2={height * ratio}
-          stroke="currentColor"
-          strokeOpacity="0.07"
-          strokeDasharray="4 4"
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-full w-full overflow-visible"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={rxGradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.26" />
+            <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id={txGradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#6366f1" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#6366f1" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {[0.25, 0.5, 0.75].map((ratio) => (
+          <line
+            key={ratio}
+            x1={0}
+            x2={width}
+            y1={height * ratio}
+            y2={height * ratio}
+            stroke="currentColor"
+            strokeOpacity="0.07"
+            strokeDasharray="4 4"
+          />
+        ))}
+        <path d={rxPaths.area} fill={`url(#${rxGradId})`} />
+        <path d={txPaths.area} fill={`url(#${txGradId})`} />
+        <path
+          d={rxPaths.line}
+          fill="none"
+          stroke="#0ea5e9"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
         />
-      ))}
-      <path d={rxPaths.area} fill="url(#rxGrad)" />
-      <path d={txPaths.area} fill="url(#txGrad)" />
-      <path
-        d={rxPaths.line}
-        fill="none"
-        stroke="#0ea5e9"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        vectorEffect="non-scaling-stroke"
-      />
-      <path
-        d={txPaths.line}
-        fill="none"
-        stroke="#6366f1"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
+        <path
+          d={txPaths.line}
+          fill="none"
+          stroke="#6366f1"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+
+      {activeIdx !== null && (
+        <>
+          {/* Vertical hover crosshair */}
+          <div
+            className="pointer-events-none absolute top-0 bottom-0 border-l border-dashed border-slate-400/65 dark:border-slate-500/65"
+            style={{ left: `${activePct}%` }}
+          />
+          {/* RX & TX circular markers */}
+          <span
+            className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-500 ring-2 ring-white dark:ring-slate-900"
+            style={{ left: `${activePct}%`, top: `${activeRxYPct}%` }}
+          />
+          <span
+            className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-indigo-500 ring-2 ring-white dark:ring-slate-900"
+            style={{ left: `${activePct}%`, top: `${activeTxYPct}%` }}
+          />
+
+          {/* Floating telemetry tooltip */}
+          <div
+            className="pointer-events-none absolute top-1 z-20 min-w-[144px] rounded-xl border border-slate-200/90 bg-white/95 px-2.5 py-2 text-[10.5px] shadow-lg backdrop-blur-md dark:border-white/15 dark:bg-slate-900/95"
+            style={
+              activePct > 58
+                ? { right: `calc(${Math.max(0, 100 - activePct)}% + 10px)` }
+                : { left: `calc(${activePct}% + 10px)` }
+            }
+          >
+            <div className="font-mono-tabular mb-1 border-b border-slate-200/70 pb-1 text-[10px] font-semibold text-slate-500 dark:border-white/10 dark:text-slate-400">
+              {activeTime}
+            </div>
+            <div className="space-y-0.5 font-mono-tabular">
+              <div className="flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <span className="h-2 w-2 rounded-full bg-sky-500" />
+                  Download
+                </span>
+                <strong className="font-semibold text-sky-600 dark:text-sky-400">
+                  {formatMbps(activeRx)}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <span className="h-2 w-2 rounded-full bg-indigo-500" />
+                  Upload
+                </span>
+                <strong className="font-semibold text-indigo-600 dark:text-indigo-400">
+                  {formatMbps(activeTx)}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between gap-3 border-t border-slate-200/60 pt-0.5 text-[10px] text-slate-500 dark:border-white/10 dark:text-slate-400">
+                <span>Total</span>
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  {formatMbps(activeRx + activeTx)}
+                </span>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
   )
 }
 

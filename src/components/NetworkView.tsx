@@ -1470,6 +1470,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     </div>
                     <Sparkline
                       values={(snapshot.ispHealth.history ?? []).map((p) => p.avgMs)}
+                      labels={(snapshot.ispHealth.history ?? []).map((p) => p.time)}
+                      unit=" ms"
                       color={snapshot.ispHealth.overallStatus === 'healthy' ? '#0ea5e9' : '#f59e0b'}
                       height={42}
                     />
@@ -1563,6 +1565,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                 <DualThroughputChart
                   rxValues={history.map((h) => h.rxMbps)}
                   txValues={history.map((h) => h.txMbps)}
+                  times={history.map((h) => h.time)}
                   height={148}
                 />
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2 text-[10.5px] text-slate-500 dark:border-white/10 dark:text-slate-400">
@@ -2319,6 +2322,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         <DualThroughputChart
                           rxValues={history.map((h) => h.rxMbps)}
                           txValues={history.map((h) => h.txMbps)}
+                          times={history.map((h) => h.time)}
                           height={52}
                         />
                       </div>

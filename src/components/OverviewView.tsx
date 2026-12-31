@@ -330,7 +330,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </div>
                 <span className="text-[11px] text-slate-400">Live WAN</span>
               </div>
-              <DualThroughputChart rxValues={rxSeries} txValues={txSeries} height={48} />
+              <DualThroughputChart
+                rxValues={rxSeries}
+                txValues={txSeries}
+                times={history.map((h) => h.time)}
+                height={48}
+              />
             </div>
           </section>
 
