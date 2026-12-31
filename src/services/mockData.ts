@@ -745,9 +745,11 @@ export function evaluateParentalRuntimeLocal(
     clientStates[mac] = st
   }
 
+  const hiddenSet = new Set<string>(config.hiddenCategories ?? [])
   const effDomains = new Set<string>()
   if (config.domainBlockingEnabled) {
     for (const catId of config.enabledCategories) {
+      if (hiddenSet.has(catId)) continue
       const builtin = PARENTAL_CATEGORY_PRESETS.find((p) => p.id === catId)
       if (builtin) {
         const list = config.categoryOverrides?.[catId] ?? builtin.domains

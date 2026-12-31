@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react'
 import type {
+  BuiltinParentalCategoryId,
   DhcpClient,
   ParentalCategoryId,
   ParentalClientSchedule,
@@ -198,24 +199,31 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
     return filteredSchedules.slice(start, start + SCHEDULES_PER_PAGE)
   }, [filteredSchedules, schedulePage])
 
+  const hiddenBuiltinSet = useMemo(
+    () => new Set<string>(config.hiddenCategories ?? []),
+    [config.hiddenCategories]
+  )
+
   const resolvedCategories = useMemo(() => {
-    const builtins = PARENTAL_CATEGORY_PRESETS.map((preset) => {
-      const override = config.categoryOverrides?.[preset.id]
-      const domains = Array.isArray(override) ? override : preset.domains
-      const isCustomized =
-        Array.isArray(override) &&
-        (override.length !== preset.domains.length ||
-          override.some((d, i) => d !== [...preset.domains].sort()[i]))
-      return {
-        id: preset.id,
-        label: preset.label,
-        description: preset.description,
-        domains,
-        defaultDomains: preset.domains,
-        isBuiltin: true,
-        isCustomized,
+    const builtins = PARENTAL_CATEGORY_PRESETS.filter((p) => !hiddenBuiltinSet.has(p.id)).map(
+      (preset) => {
+        const override = config.categoryOverrides?.[preset.id]
+        const domains = Array.isArray(override) ? override : preset.domains
+        const isCustomized =
+          Array.isArray(override) &&
+          (override.length !== preset.domains.length ||
+            override.some((d, i) => d !== [...preset.domains].sort()[i]))
+        return {
+          id: preset.id,
+          label: preset.label,
+          description: preset.description,
+          domains,
+          defaultDomains: preset.domains,
+          isBuiltin: true,
+          isCustomized,
+        }
       }
-    })
+    )
     const customs = (config.customCategories ?? []).map((cat) => ({
       id: cat.id,
       label: cat.label,
@@ -226,7 +234,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
       isCustomized: false,
     }))
     return [...builtins, ...customs]
-  }, [config.categoryOverrides, config.customCategories])
+  }, [config.categoryOverrides, config.customCategories, hiddenBuiltinSet])
 
   // Open schedule modal when triggered from a Connected Clients row action
   useEffect(() => {
@@ -386,18 +394,39 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
 
   const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault()
-    const cleaned = normalizeDomainInput(domainInput)
-    if (!cleaned) return
-    if (!isValidDomain(cleaned)) {
-      setDomainError('Enter a valid hostname (e.g. tiktok.com or roblox.com) without spaces or paths.')
+    const tokens = domainInput
+      .split(/[\s,;]+/)
+      .map((t) => normalizeDomainInput(t))
+      .filter(Boolean)
+    if (tokens.length === 0) return
+
+    const invalid = tokens.filter((t) => !isValidDomain(t))
+    if (invalid.length > 0) {
+      setDomainError(
+        `Invalid domain(s): ${invalid.slice(0, 3).join(', ')}. Use hostnames separated by commas (e.g. tiktok.com, roblox.com).`
+      )
       return
     }
-    if (config.blockedDomains.includes(cleaned)) {
-      setDomainError(`${cleaned} is already in the blocklist.`)
+
+    const uniqueNew = Array.from(new Set(tokens)).filter(
+      (d) => !config.blockedDomains.includes(d)
+    )
+    if (uniqueNew.length === 0) {
+      setDomainError(
+        tokens.length === 1
+          ? `${tokens[0]} is already in the blocklist.`
+          : 'All entered domains are already in the blocklist.'
+      )
       return
     }
+
+    const nextDomains = [...config.blockedDomains, ...uniqueNew].sort()
+    if (nextDomains.length > 200) {
+      setDomainError('Custom domain blocklist is limited to 200 entries.')
+      return
+    }
+
     setDomainError(null)
-    const nextDomains = [...config.blockedDomains, cleaned].sort()
     const ok = await onSaveConfig({
       ...config,
       blockedDomains: nextDomains,
@@ -553,8 +582,23 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
     if (ok) setCategoryModal(null)
   }
 
-  const handleDeleteCustomCategory = async () => {
-    if (!categoryModal || categoryModal.mode !== 'custom-edit') return
+  const handleDeleteCategoryPreset = async () => {
+    if (!categoryModal || categoryModal.mode === 'custom-new') return
+    if (categoryModal.mode === 'builtin') {
+      const id = categoryModal.id as BuiltinParentalCategoryId
+      const nextHidden = Array.from(new Set([...(config.hiddenCategories ?? []), id]))
+      const nextEnabled = config.enabledCategories.filter((c) => c !== id)
+      const nextOverrides = { ...(config.categoryOverrides ?? {}) }
+      delete nextOverrides[id]
+      const ok = await onSaveConfig({
+        ...config,
+        hiddenCategories: nextHidden,
+        enabledCategories: nextEnabled,
+        categoryOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+      })
+      if (ok) setCategoryModal(null)
+      return
+    }
     const nextCustoms = (config.customCategories ?? []).filter((c) => c.id !== categoryModal.id)
     const nextEnabled = config.enabledCategories.filter((id) => id !== categoryModal.id)
     const ok = await onSaveConfig({
@@ -563,6 +607,13 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
       enabledCategories: nextEnabled,
     })
     if (ok) setCategoryModal(null)
+  }
+
+  const handleRestoreHiddenPresets = async () => {
+    await onSaveConfig({
+      ...config,
+      hiddenCategories: undefined,
+    })
   }
 
   const activeBlockedCount = parental.activeBlockedMacs.length
@@ -690,11 +741,11 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
       )}
 
       {/* Separate Top-Level Cards: Parental Schedules (Left) & Domain Blocking (Right) */}
-      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+      <div className="grid grid-cols-1 items-stretch gap-5 xl:grid-cols-12">
         {/* Card 1: Per-Client Parental Schedules */}
-        <section className="glass-panel flex flex-col justify-between rounded-3xl p-5 sm:p-6 xl:col-span-7">
-          <div>
-            <div className="flex flex-wrap items-start justify-between gap-3">
+        <section className="glass-panel flex flex-col rounded-3xl p-5 sm:p-6 xl:col-span-7 xl:h-[600px]">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
                   <CalendarClock className="h-5 w-5" />
@@ -717,7 +768,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                     )}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Blocks WAN internet during bedtime/study windows while preserving LAN &amp; manual blocks
+                    Blocks internet during bedtime while preserving LAN
                   </p>
                 </div>
               </div>
@@ -774,7 +825,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
               </div>
             )}
 
-            <div className="mt-3.5">
+            <div className="mt-3.5 min-h-0 flex-1 overflow-y-auto pr-0.5">
             {filteredSchedules.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200/80 px-5 py-10 text-center dark:border-white/10">
                 <Moon className="h-7 w-7 text-violet-400" />
@@ -983,7 +1034,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
 
           {/* Pagination Footer (5 per page) */}
           {filteredSchedules.length > SCHEDULES_PER_PAGE && (
-            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3 text-[11px] dark:border-white/10">
+            <div className="mt-3.5 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3 text-[11px] dark:border-white/10">
               <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
                 Showing {(schedulePage - 1) * SCHEDULES_PER_PAGE + 1}–
                 {Math.min(schedulePage * SCHEDULES_PER_PAGE, filteredSchedules.length)} of{' '}
@@ -1016,10 +1067,10 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
           )}
         </section>
 
-        {/* Card 2: Global Domain & Category Blocking (dnsmasq) */}
-        <section className="glass-panel flex flex-col justify-between rounded-3xl p-5 sm:p-6 xl:col-span-5">
-          <div>
-            <div className="flex items-start justify-between gap-3">
+        {/* Card 2: Global Domain Blocking (dnsmasq) */}
+        <section className="glass-panel flex flex-col rounded-3xl p-5 sm:p-6 xl:col-span-5 xl:h-[600px]">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
                   <Globe className="h-5 w-5" />
@@ -1027,7 +1078,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                      Domain &amp; Category Blocking
+                      Domain Blocking
                     </h3>
                     <span className="rounded-md bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
                       Global DNS
@@ -1061,22 +1112,42 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
             </div>
 
             {/* Quick Category Presets (Inspectable & Customizable) */}
-            <div className="mt-3.5">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
+            <div className="mt-4 shrink-0">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
                   Category Presets ({resolvedCategories.length})
                 </span>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={openNewCategoryModal}
-                  className="inline-flex items-center gap-1 rounded-lg bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
-                >
-                  <FolderPlus className="h-3 w-3" />
-                  New Preset
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {hiddenBuiltinSet.size > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRestoreHiddenPresets()}
+                      title="Restore deleted built-in presets"
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.05] px-2 py-0.5 text-[10.5px] font-semibold text-slate-600 hover:bg-slate-900/10 disabled:opacity-50 dark:bg-white/[0.07] dark:text-slate-300"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Restore ({hiddenBuiltinSet.size})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={openNewCategoryModal}
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+                  >
+                    <FolderPlus className="h-3 w-3" />
+                    Add New Preset
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {resolvedCategories.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200/80 px-3 py-3 text-center text-[11px] text-slate-400 dark:border-white/10">
+                  No category presets. Click <strong>Add New Preset</strong> or{' '}
+                  <strong>Restore</strong> defaults.
+                </div>
+              ) : (
+                <div className="grid max-h-[168px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
                 {resolvedCategories.map((preset) => {
                   const selected = config.enabledCategories.includes(preset.id)
                   return (
@@ -1139,68 +1210,75 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                     </div>
                   )
                 })}
-              </div>
+                </div>
+              )}
             </div>
 
-            {/* Custom Domain Input */}
-            <form onSubmit={handleAddDomain} className="mt-4">
-              <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-                Custom Domain Blocklist ({config.blockedDomains.length})
-              </label>
-              <div className="mt-1.5 flex gap-1.5">
-                <input
-                  type="text"
-                  value={domainInput}
-                  onChange={(e) => {
-                    setDomainInput(e.target.value)
-                    if (domainError) setDomainError(null)
-                  }}
-                  placeholder="e.g. tiktok.com, roblox.com"
-                  className="font-mono-tabular w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-1.5 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-slate-900/70"
-                />
-                <button
-                  type="submit"
-                  disabled={busy || !domainInput.trim()}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Block
-                </button>
-              </div>
-              {domainError && (
-                <p className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                  {domainError}
-                </p>
-              )}
-            </form>
-
-            {/* Custom Domain Chips */}
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {config.blockedDomains.length === 0 ? (
-                <span className="text-[11px] text-slate-400">No custom domains added yet.</span>
-              ) : (
-                config.blockedDomains.map((dom) => (
-                  <span
-                    key={dom}
-                    className="font-mono-tabular inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/85 px-2 py-0.5 text-[11px] text-slate-700 dark:border-white/10 dark:bg-white/[0.07] dark:text-slate-200"
+            {/* Custom Domain Blocklist (fills remaining height & scrolls internally) */}
+            <div className="mt-4 flex min-h-0 flex-1 flex-col">
+              <form onSubmit={handleAddDomain} className="shrink-0">
+                <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  Custom Domain Blocklist ({config.blockedDomains.length})
+                </label>
+                <div className="mt-1.5 flex gap-1.5">
+                  <input
+                    type="text"
+                    value={domainInput}
+                    onChange={(e) => {
+                      setDomainInput(e.target.value)
+                      if (domainError) setDomainError(null)
+                    }}
+                    placeholder="e.g. tiktok.com, roblox.com"
+                    className="font-mono-tabular w-full rounded-xl border border-slate-200 bg-white/85 px-3 py-1.5 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-slate-900/70"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || !domainInput.trim()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
                   >
-                    {dom}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleRemoveDomain(dom)}
-                      aria-label={`Remove ${dom}`}
-                      className="rounded p-0.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))
-              )}
+                    <Plus className="h-3.5 w-3.5" />
+                    Block
+                  </button>
+                </div>
+                {domainError && (
+                  <p className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    {domainError}
+                  </p>
+                )}
+              </form>
+
+              {/* Scrollable Custom Domain Chips */}
+              <div className="mt-2.5 min-h-[96px] flex-1 overflow-y-auto rounded-2xl border border-slate-200/70 bg-slate-50/55 p-2.5 dark:border-white/10 dark:bg-white/[0.03]">
+                {config.blockedDomains.length === 0 ? (
+                  <div className="flex h-full items-center justify-center py-4 text-[11px] text-slate-400">
+                    No custom domains added yet. Separate multiple domains with commas.
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap content-start gap-1.5">
+                    {config.blockedDomains.map((dom) => (
+                      <span
+                        key={dom}
+                        className="font-mono-tabular inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-white/90 px-2 py-0.5 text-[11px] text-slate-700 dark:border-white/10 dark:bg-white/[0.08] dark:text-slate-200"
+                      >
+                        {dom}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRemoveDomain(dom)}
+                          aria-label={`Remove ${dom}`}
+                          className="rounded p-0.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
-          <p className="mt-4 border-t border-slate-200/70 pt-2.5 text-[10.5px] leading-relaxed text-slate-400 dark:border-white/10">
+          <p className="mt-3 shrink-0 border-t border-slate-200/70 pt-2.5 text-[10.5px] leading-relaxed text-slate-400 dark:border-white/10">
             Blocks domain &amp; subdomains for all LAN/Wi-Fi clients using router DNS (
             <code className="font-mono-tabular">0.0.0.0</code> /{' '}
             <code className="font-mono-tabular">::</code>). Clients using encrypted DoH/DoT bypass
@@ -1590,7 +1668,18 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
               </div>
 
               <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {categoryModal.mode !== 'custom-new' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteCategoryPreset()}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete Preset
+                    </button>
+                  )}
                   {categoryModal.mode === 'builtin' &&
                     Boolean(config.categoryOverrides?.[categoryModal.id]) && (
                       <button
@@ -1600,20 +1689,9 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                         className="inline-flex items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Reset Default
+                        Reset
                       </button>
                     )}
-                  {categoryModal.mode === 'custom-edit' && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeleteCustomCategory()}
-                      className="inline-flex items-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Delete
-                    </button>
-                  )}
                 </div>
 
                 <div className="flex items-center gap-2">

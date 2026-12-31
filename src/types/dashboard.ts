@@ -626,6 +626,7 @@ export interface ParentalConfig {
   domainBlockingEnabled: boolean
   categoryOverrides?: Record<string, string[]>
   customCategories?: ParentalCustomCategory[]
+  hiddenCategories?: BuiltinParentalCategoryId[]
 }
 
 export interface ParentalClientRuntimeState {

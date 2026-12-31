@@ -363,8 +363,17 @@ local function is_parental_rule_active(rule, now_ts, now_min, now_wday)
 	end
 end
 
+local function is_hidden_category(cfg, cat_id)
+	if type(cfg.hiddenCategories) ~= "table" then return false end
+	for _, h in ipairs(cfg.hiddenCategories) do
+		if tostring(h) == cat_id then return true end
+	end
+	return false
+end
+
 local function resolve_category_domains(cfg, cat_id)
 	if PARENTAL_CATEGORIES[cat_id] then
+		if is_hidden_category(cfg, cat_id) then return nil end
 		if type(cfg.categoryOverrides) == "table" and type(cfg.categoryOverrides[cat_id]) == "table" then
 			return cfg.categoryOverrides[cat_id]
 		end

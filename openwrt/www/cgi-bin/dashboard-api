@@ -299,6 +299,11 @@ end
 
 function PARENTAL.resolve_category_domains(cfg, cat_id)
 	if PARENTAL.CATEGORIES[cat_id] then
+		if type(cfg.hiddenCategories) == "table" then
+			for _, h in ipairs(cfg.hiddenCategories) do
+				if tostring(h) == cat_id then return nil end
+			end
+		end
 		if type(cfg.categoryOverrides) == "table" and type(cfg.categoryOverrides[cat_id]) == "table" then
 			return cfg.categoryOverrides[cat_id]
 		end
@@ -451,12 +456,24 @@ function PARENTAL.validate(raw)
 		return nil, "Custom categories are limited to 16 groups"
 	end
 
+	local hidden_cats = {}
+	local hidden_map = {}
+	if type(raw.hiddenCategories) == "table" then
+		for _, h in ipairs(raw.hiddenCategories) do
+			local hs = tostring(h)
+			if PARENTAL.CATEGORIES[hs] and not hidden_map[hs] then
+				hidden_map[hs] = true
+				hidden_cats[#hidden_cats + 1] = hs
+			end
+		end
+	end
+
 	local cats = {}
 	local seen_cat = {}
 	if type(raw.enabledCategories) == "table" then
 		for _, c in ipairs(raw.enabledCategories) do
 			local cs = tostring(c)
-			if (PARENTAL.CATEGORIES[cs] or custom_cat_map[cs]) and not seen_cat[cs] then
+			if ((PARENTAL.CATEGORIES[cs] and not hidden_map[cs]) or custom_cat_map[cs]) and not seen_cat[cs] then
 				seen_cat[cs] = true
 				cats[#cats + 1] = cs
 			end
@@ -474,6 +491,9 @@ function PARENTAL.validate(raw)
 	end
 	if #custom_cats > 0 then
 		result.customCategories = custom_cats
+	end
+	if #hidden_cats > 0 then
+		result.hiddenCategories = hidden_cats
 	end
 	return result, nil
 end
