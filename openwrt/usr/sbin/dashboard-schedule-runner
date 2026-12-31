@@ -439,10 +439,11 @@ local function build_dnsmasq_blocklist(cfg)
 		for _, dom in ipairs(cfg.blockedDomains) do add_domain(dom) end
 	end
 	table.sort(domains)
-	local lines = { "# Ruijie Dashboard Parental Domain Blocklist (auto-generated)" }
+	local lines = { "# Ruijie Dashboard Parental Domain Blocklist (auto-generated, NXDOMAIN)" }
 	for _, d in ipairs(domains) do
-		lines[#lines + 1] = "address=/" .. d .. "/0.0.0.0"
-		lines[#lines + 1] = "address=/" .. d .. "/::"
+		-- server=/<domain>/ returns immediate NXDOMAIN for A, AAAA, HTTPS/SVCB & all subdomains
+		-- Works on all OpenWrt 15.05.1 dnsmasq builds (even without IPv6 support)
+		lines[#lines + 1] = "server=/" .. d .. "/"
 	end
 	return table.concat(lines, "\n") .. "\n", #domains
 end
@@ -450,20 +451,23 @@ end
 local function sync_dnsmasq_blocklist(cfg)
 	local content, count = build_dnsmasq_blocklist(cfg)
 	local prev = read_file(DNSMASQ_BLOCKLIST_FILE)
-	if prev == content then
-		return false, count
-	end
 	os.execute("mkdir -p " .. shell_quote(DNSMASQ_DIR))
 	-- Ensure /etc/dnsmasq.conf includes /tmp/dnsmasq.d if not already configured
 	local main_conf = read_file("/etc/dnsmasq.conf") or ""
-	if not main_conf:find("conf%-dir=" .. DNSMASQ_DIR, 1, true) and not main_conf:find("conf-dir=/tmp/dnsmasq.d", 1, true) then
+	local main_updated = false
+	if not main_conf:find("conf-dir=" .. DNSMASQ_DIR, 1, true) then
 		local sep = (#main_conf > 0 and main_conf:sub(-1) ~= "\n") and "\n" or ""
 		write_file("/etc/dnsmasq.conf", main_conf .. sep .. "conf-dir=" .. DNSMASQ_DIR .. "\n")
+		main_updated = true
+	end
+	if prev == content and not main_updated then
+		return false, count
 	end
 	write_file(DNSMASQ_BLOCKLIST_FILE, content)
-	-- Reload dnsmasq cleanly without dropping active DHCP leases
-	os.execute("(/etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 || killall -HUP dnsmasq >/dev/null 2>&1) &")
-	log_msg("Synced dnsmasq domain blocklist (" .. tostring(count) .. " domains)")
+	-- Note: SIGHUP / dnsmasq reload only re-reads /etc/hosts, NOT conf-dir/*.conf.
+	-- A full restart is required so dnsmasq loads updated server=/.../ rules while keeping /tmp/dhcp.leases.
+	os.execute("(/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1) &")
+	log_msg("Synced dnsmasq domain blocklist (" .. tostring(count) .. " domains, NXDOMAIN) and restarted dnsmasq")
 	return true, count
 end
 
