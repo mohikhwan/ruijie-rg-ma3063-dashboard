@@ -91,7 +91,33 @@ const SettingsView = lazy(() =>
 
 const THEME_STORAGE_KEY = 'ruijie_dashboard_theme_v1'
 const SIDEBAR_COLLAPSED_KEY = 'ruijie_dashboard_sidebar_collapsed_v1'
-const MAX_HISTORY = 24
+const TELEMETRY_HISTORY_STORAGE_KEY = 'ruijie_dashboard_telemetry_history_v1'
+const MAX_HISTORY = 30
+
+function loadCachedTelemetryHistory(routerUrl: string): TelemetryPoint[] {
+  try {
+    const raw = sessionStorage.getItem(TELEMETRY_HISTORY_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as { routerUrl?: string; points?: unknown }
+    if (parsed.routerUrl !== routerUrl || !Array.isArray(parsed.points)) return []
+    return parsed.points
+      .filter((pt): pt is TelemetryPoint => Boolean(pt && typeof (pt as TelemetryPoint).time === 'string'))
+      .slice(-MAX_HISTORY)
+  } catch {
+    return []
+  }
+}
+
+function saveCachedTelemetryHistory(routerUrl: string, points: TelemetryPoint[]): void {
+  try {
+    sessionStorage.setItem(
+      TELEMETRY_HISTORY_STORAGE_KEY,
+      JSON.stringify({ routerUrl, points: points.slice(-MAX_HISTORY) })
+    )
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export const App: React.FC = () => {
   const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>(
@@ -105,7 +131,9 @@ export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot>(() =>
     generateFallbackSnapshot(loadLocalServers(), loadLocalCameras())
   )
-  const [history, setHistory] = useState<TelemetryPoint[]>([])
+  const [history, setHistory] = useState<TelemetryPoint[]>(() =>
+    loadCachedTelemetryHistory(loadSettings().routerUrl)
+  )
   const [liveError, setLiveError] = useState<string | undefined>()
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [releasingRam, setReleasingRam] = useState(false)
@@ -410,21 +438,31 @@ export const App: React.FC = () => {
       })
       setServers(finalSnapshot.servers)
       setCameras(finalSnapshot.cameras)
-      const wan = finalSnapshot.interfaces.find((i) => i.id === 'wan') ?? finalSnapshot.interfaces[0]
-      const memPct = Math.round(
-        (finalSnapshot.memory.usedMb / Math.max(finalSnapshot.memory.totalMb, 1)) * 100
-      )
-      setHistory((prev) => [
-        ...prev.slice(-(MAX_HISTORY - 1)),
-        {
+      const routerKey = settingsRef.current.routerUrl
+      if (Array.isArray(finalSnapshot.telemetryHistory) && finalSnapshot.telemetryHistory.length > 0) {
+        const nextHistory = finalSnapshot.telemetryHistory.slice(-MAX_HISTORY)
+        setHistory(nextHistory)
+        saveCachedTelemetryHistory(routerKey, nextHistory)
+      } else {
+        const wan =
+          finalSnapshot.interfaces.find((i) => i.id === 'wan') ?? finalSnapshot.interfaces[0]
+        const memPct = Math.round(
+          (finalSnapshot.memory.usedMb / Math.max(finalSnapshot.memory.totalMb, 1)) * 100
+        )
+        const nextPoint: TelemetryPoint = {
           time: new Date().toLocaleTimeString(),
           cpu: finalSnapshot.system.cpuUsagePercent,
           temp: finalSnapshot.system.temperatureC,
           rxMbps: wan?.rxMbps ?? 0,
           txMbps: wan?.txMbps ?? 0,
           memPercent: memPct,
-        },
-      ])
+        }
+        setHistory((prev) => {
+          const nextHistory = [...prev.slice(-(MAX_HISTORY - 1)), nextPoint]
+          saveCachedTelemetryHistory(routerKey, nextHistory)
+          return nextHistory
+        })
+      }
     }
 
     setSelectedServer((curr) => {

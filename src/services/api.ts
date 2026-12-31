@@ -346,6 +346,20 @@ export async function fetchDashboardSnapshot(
       source: 'live',
       fetchedAt: new Date().toISOString(),
       isp: { ...fallback.isp, ...(data.isp || {}) },
+      telemetryHistory: Array.isArray(data.telemetryHistory)
+        ? data.telemetryHistory
+            .filter((pt): pt is NonNullable<DashboardSnapshot['telemetryHistory']>[number] =>
+              Boolean(pt && typeof pt.time === 'string')
+            )
+            .map((pt) => ({
+              time: String(pt.time),
+              cpu: Number(pt.cpu) || 0,
+              temp: Number(pt.temp) || 0,
+              rxMbps: Number(pt.rxMbps) || 0,
+              txMbps: Number(pt.txMbps) || 0,
+              memPercent: Number(pt.memPercent) || 0,
+            }))
+        : undefined,
       system: { ...fallback.system, ...data.system },
       memory: { ...fallback.memory, ...data.memory },
       storage: Array.isArray(data.storage) ? data.storage : [],

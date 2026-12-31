@@ -17,6 +17,8 @@ pcall(function() cjson.encode_empty_table_as_object(false) end)
 
 local HISTORY_FILE = os.getenv("DASH_TRAFFIC_HISTORY_FILE") or "/etc/dashboard/traffic-history.json"
 local LIVE_FILE = os.getenv("DASH_TRAFFIC_LIVE_FILE") or "/tmp/dashboard-traffic-live.json"
+local TELEMETRY_HISTORY_FILE = os.getenv("DASH_TELEMETRY_HISTORY_FILE") or "/tmp/dashboard-telemetry-history.json"
+local TELEMETRY_MAX_SAMPLES = 30
 local LOCK_DIR = os.getenv("DASH_TRAFFIC_LOCK_DIR") or "/tmp/dashboard-traffic.lock"
 local DEVICE_META_FILE = os.getenv("DASH_DEVICE_META_FILE") or "/etc/dashboard/device-meta.json"
 local KNOWN_DEVICES_FILE = os.getenv("DASH_KNOWN_DEVICES_FILE") or "/etc/dashboard/known-devices.json"
@@ -1007,6 +1009,60 @@ local function sample_and_sync_clients(live, today_str, hour_str, by_mac, ip_to_
 	return tracked_count
 end
 
+local function read_quick_mem_percent()
+	local raw = read_file("/proc/meminfo") or ""
+	local total = tonumber(raw:match("MemTotal:%s*(%d+)")) or 0
+	if total <= 0 then return 0 end
+	local avail = tonumber(raw:match("MemAvailable:%s*(%d+)"))
+	if not avail then
+		local free = tonumber(raw:match("MemFree:%s*(%d+)")) or 0
+		local buffers = tonumber(raw:match("Buffers:%s*(%d+)")) or 0
+		local cached = tonumber(raw:match("Cached:%s*(%d+)")) or 0
+		avail = free + buffers + cached
+	end
+	local used = math.max(0, total - avail)
+	return math.floor(((used / total) * 100) + 0.5)
+end
+
+local function read_quick_temp_c()
+	local raw = trim(read_file("/sys/class/thermal/thermal_zone0/temp") or "")
+	local v = tonumber(raw)
+	if not v or v <= 0 then return nil end
+	if v > 1000 then v = v / 1000.0 end
+	return tonumber(string.format("%.1f", v))
+end
+
+-- Keep RAM telemetry ring-buffer alive in background when dashboard browser tab is closed
+local function append_telemetry_ring_sample(now_ts, rx_mbps, tx_mbps)
+	local hist = read_json(TELEMETRY_HISTORY_FILE)
+	if type(hist) ~= "table" then hist = {} end
+	local clean = {}
+	for _, pt in ipairs(hist) do
+		if type(pt) == "table" and type(pt.time) == "string" then
+			clean[#clean + 1] = pt
+		end
+	end
+	local last = clean[#clean]
+	if last and (now_ts - (tonumber(last.ts) or 0)) < 25 then
+		return
+	end
+	local temp_c = read_quick_temp_c() or (last and tonumber(last.temp)) or 0
+	local cpu_pct = (last and tonumber(last.cpu)) or 0
+	clean[#clean + 1] = {
+		time = os.date("%H:%M:%S", now_ts),
+		ts = now_ts,
+		cpu = cpu_pct,
+		temp = temp_c,
+		rxMbps = tonumber(string.format("%.2f", math.max(0, tonumber(rx_mbps) or 0))),
+		txMbps = tonumber(string.format("%.2f", math.max(0, tonumber(tx_mbps) or 0))),
+		memPercent = read_quick_mem_percent(),
+	}
+	while #clean > TELEMETRY_MAX_SAMPLES do
+		table.remove(clean, 1)
+	end
+	write_file_atomic(TELEMETRY_HISTORY_FILE, cjson.encode(clean))
+end
+
 -- Sample WAN + per-client counters into RAM, flushing to flash only when due or forced
 local function do_sample(force_flush)
 	local now_ts = os.time()
@@ -1035,6 +1091,10 @@ local function do_sample(force_flush)
 
 		local drx = compute_counter_delta(prev_wan.rxRaw, wan.rxRaw, dt, iface_reset, allow_cold)
 		local dtx = compute_counter_delta(prev_wan.txRaw, wan.txRaw, dt, iface_reset, allow_cold)
+
+		if prev_ts and dt > 0 and dt <= 900 then
+			append_telemetry_ring_sample(now_ts, (drx * 8.0) / (dt * 1000000.0), (dtx * 8.0) / (dt * 1000000.0))
+		end
 
 		live.wanPending = live.wanPending or {}
 		local wp = live.wanPending[today_str] or { 0, 0 }

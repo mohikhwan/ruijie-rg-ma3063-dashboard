@@ -38,6 +38,8 @@ local CFG = {
 	ISP_CACHE_FILE = "/tmp/dashboard-isp.json",
 	ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json",
 	ISP_HISTORY_FILE = "/tmp/dashboard-isp-history.json",
+	TELEMETRY_HISTORY_FILE = "/tmp/dashboard-telemetry-history.json",
+	TELEMETRY_MAX_SAMPLES = 30,
 	WAN_STATE_FILE = "/tmp/dashboard-wan-state.json",
 	WAN_EVENTS_FILE = "/etc/dashboard/wan-events.json",
 	ISP_HEALTH_TTL = 30,
@@ -3913,10 +3915,74 @@ for _, c in ipairs(overview_clients) do
 	c.isCurrentAdmin = (admin_key ~= "" and key == admin_key) or (dhcp_acl.adminIp ~= nil and c.ip == dhcp_acl.adminIp)
 end
 
+local function update_telemetry_history(cpu_pct, temp_c, rx_mbps, tx_mbps, mem_pct)
+	local now_ts = os.time()
+	local hist = read_json(CFG.TELEMETRY_HISTORY_FILE)
+	if type(hist) ~= "table" then hist = {} end
+	local clean = {}
+	for _, pt in ipairs(hist) do
+		if type(pt) == "table" and type(pt.time) == "string" then
+			clean[#clean + 1] = {
+				time = pt.time,
+				ts = tonumber(pt.ts) or 0,
+				cpu = tonumber(pt.cpu) or 0,
+				temp = tonumber(pt.temp) or 0,
+				rxMbps = tonumber(pt.rxMbps) or 0,
+				txMbps = tonumber(pt.txMbps) or 0,
+				memPercent = tonumber(pt.memPercent) or 0,
+			}
+		end
+	end
+	local sample = {
+		time = os.date("%H:%M:%S", now_ts),
+		ts = now_ts,
+		cpu = tonumber(string.format("%.1f", tonumber(cpu_pct) or 0)),
+		temp = tonumber(string.format("%.1f", tonumber(temp_c) or 0)),
+		rxMbps = tonumber(string.format("%.2f", tonumber(rx_mbps) or 0)),
+		txMbps = tonumber(string.format("%.2f", tonumber(tx_mbps) or 0)),
+		memPercent = round_int(mem_pct),
+	}
+	if #clean > 0 and (now_ts - (tonumber(clean[#clean].ts) or 0)) < 2 then
+		clean[#clean] = sample
+	else
+		clean[#clean + 1] = sample
+	end
+	while #clean > CFG.TELEMETRY_MAX_SAMPLES do
+		table.remove(clean, 1)
+	end
+	local tmp_path = CFG.TELEMETRY_HISTORY_FILE .. ".tmp"
+	if write_file(tmp_path, fix_empty_arrays(cjson.encode(clean))) then
+		os.rename(tmp_path, CFG.TELEMETRY_HISTORY_FILE)
+	end
+	return clean
+end
+
+local sys_temp_c = read_temp_c()
+local sys_cpu_pct = read_cpu_percent()
+local mem_info = read_memory(sys_info)
+local mem_pct = 0
+if type(mem_info) == "table" and (tonumber(mem_info.totalMb) or 0) > 0 then
+	mem_pct = ((tonumber(mem_info.usedMb) or 0) / tonumber(mem_info.totalMb)) * 100
+end
+local wan_rx_mbps, wan_tx_mbps = 0, 0
+for _, ifc in ipairs(ifaces) do
+	if ifc.id == "wan" then
+		wan_rx_mbps = tonumber(ifc.rxMbps) or 0
+		wan_tx_mbps = tonumber(ifc.txMbps) or 0
+		break
+	end
+end
+if wan_rx_mbps == 0 and wan_tx_mbps == 0 and #ifaces > 0 then
+	wan_rx_mbps = tonumber(ifaces[1].rxMbps) or 0
+	wan_tx_mbps = tonumber(ifaces[1].txMbps) or 0
+end
+local telemetry_history = update_telemetry_history(sys_cpu_pct, sys_temp_c, wan_rx_mbps, wan_tx_mbps, mem_pct)
+
 local payload = {
 	source = "live",
 	isp = read_isp(),
 	ispHealth = probe_isp_health(net_dump, force_probe),
+	telemetryHistory = telemetry_history,
 	system = {
 		hostname = sys_board.hostname or "OpenWrt",
 		model = model_name,
@@ -3925,14 +3991,14 @@ local payload = {
 		kernelVersion = sys_board.kernel or run_cmd("uname -r"),
 		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
 		uptimeSeconds = sys_info.uptime or 0,
-		temperatureC = read_temp_c(),
+		temperatureC = sys_temp_c,
 		thermalZones = read_thermal_zones(),
-		cpuUsagePercent = read_cpu_percent(),
+		cpuUsagePercent = sys_cpu_pct,
 		cpuCores = cpu_cores,
 		loadAverage = load_avg,
 		routerIp = router_ip,
 	},
-	memory = read_memory(sys_info),
+	memory = mem_info,
 	storage = read_storage(),
 	interfaces = ifaces,
 	switchPorts = read_switch_ports(),

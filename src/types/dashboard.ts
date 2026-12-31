@@ -352,6 +352,7 @@ export interface DashboardSnapshot {
   fetchedAt: string
   isp: IspInfo
   ispHealth?: IspHealthInfo
+  telemetryHistory?: TelemetryPoint[]
   system: RouterSystemInfo
   memory: MemoryInfo
   storage: StorageMount[]
