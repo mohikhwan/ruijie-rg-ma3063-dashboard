@@ -70,7 +70,7 @@ const NAV_ITEMS: {
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
   { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },
-  { id: 'network', label: 'Network & WAN', icon: Network },
+  { id: 'network', label: 'Network', icon: Network },
   { id: 'clients', label: 'Clients', icon: Users, badgeKey: 'clients' },
   { id: 'parental', label: 'Parental Controls', icon: CalendarClock, badgeKey: 'parental' },
   { id: 'system', label: 'System & Logs', icon: Activity },

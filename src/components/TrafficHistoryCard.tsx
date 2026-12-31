@@ -45,6 +45,7 @@ import { StackedTrafficBarChart, type TrafficBarPoint } from './Charts'
 interface TrafficHistoryCardProps {
   settings: DashboardSettings
   searchQuery?: string
+  section?: 'all' | 'wan' | 'clients'
 }
 
 type WanChartMode = 'hourly' | 'daily' | 'monthly'
@@ -146,6 +147,7 @@ function buildClientEntriesFromTotals(
 export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
   settings,
   searchQuery = '',
+  section = 'all',
 }) => {
   const [data, setData] = useState<TrafficHistoryResponse>(() => generateFallbackTrafficHistory())
   const [loading, setLoading] = useState(true)
@@ -796,6 +798,7 @@ export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
   return (
     <div className="space-y-4">
       {/* CARD A: WAN Bandwidth Usage History & ISP FUP Quota Tracker (#18) */}
+      {section !== 'clients' && (
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1223,8 +1226,10 @@ export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
           <StackedTrafficBarChart points={activeWanSeries.points} height={206} />
         </div>
       </section>
+      )}
 
-      {/* CARD B: Per-Client Bandwidth Usage (Hourly / Daily / Weekly / Monthly + Period Pickers) */}
+      {/* CARD B: Client Bandwidth Usage (Hourly / Daily / Weekly / Monthly + Period Pickers) */}
+      {section !== 'wan' && (
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1234,7 +1239,7 @@ export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Per-Client Bandwidth Usage
+                  Client Bandwidth Usage
                 </h3>
                 <span className="font-mono-tabular rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-300">
                   {periodClients.length} client{periodClients.length === 1 ? '' : 's'}
@@ -1242,6 +1247,11 @@ export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
                 <span className="font-mono-tabular rounded-full bg-slate-900/[0.05] px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-white/10 dark:text-slate-400">
                   {clientAccounting.engine}
                 </span>
+                {section === 'clients' && data.source === 'fallback' && (
+                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                    Demo Preview
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {clientPeriodLabel} · MAC-keyed totals with device aliases &amp; icons
@@ -1274,6 +1284,18 @@ export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
                 </button>
               ))}
             </div>
+
+            {section === 'clients' && (
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void loadHistory(false)}
+                title="Refresh client bandwidth usage"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-sky-400/50 hover:text-sky-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1691,9 +1713,10 @@ export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* Configure ISP FUP Quota Modal (consistent with all other dashboard modals, portaled to body) */}
-      {showQuotaModal &&
+      {section !== 'clients' && showQuotaModal &&
         typeof document !== 'undefined' &&
         createPortal(
           <div

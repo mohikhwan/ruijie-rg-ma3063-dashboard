@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   Ban,
+  BarChart3,
   Cable,
   CalendarClock,
   CheckCircle2,
@@ -358,6 +359,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [networkTab, setNetworkTab] = useState<NetworkTab>(() =>
     viewMode === 'clients' ? 'clients' : 'isp'
   )
+  const [clientsSubTab, setClientsSubTab] = useState<'connected' | 'usage'>('connected')
 
   useEffect(() => {
     setNetworkTab(viewMode === 'clients' ? 'clients' : 'isp')
@@ -865,6 +867,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
   const jumpToClientFilter = (filter: ClientFilter) => {
     setNetworkTab('clients')
+    setClientsSubTab('connected')
     setClientFilter(filter)
   }
 
@@ -1582,8 +1585,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </section>
           </div>
 
-          {/* WAN Bandwidth History, ISP FUP Quota & Per-Client Bandwidth Usage */}
-          <TrafficHistoryCard settings={settings} searchQuery={searchQuery} />
+          {/* WAN Bandwidth History & ISP FUP Quota */}
+          <TrafficHistoryCard settings={settings} searchQuery={searchQuery} section="wan" />
 
           {/* On-Demand WAN Speedtest (Native Multi-Stream Router Measurement) */}
           <section className="glass-panel rounded-3xl p-5 sm:p-6">
@@ -2362,8 +2365,57 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         </div>
       )}
 
-      {/* TAB 1: DHCP Leases & Active Clients Table (Clients Page) */}
+      {/* Clients Page Sub-Navigation Bar (2 Tabs: Connected Clients & Client Bandwidth Usage) */}
       {viewMode === 'clients' && (
+        <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 sm:px-4">
+          <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => setClientsSubTab('connected')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                clientsSubTab === 'connected'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              Connected Clients
+              <span className="font-mono-tabular rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10px] dark:bg-white/10">
+                {activeCount}/{clients.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setClientsSubTab('usage')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                clientsSubTab === 'usage'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              Client Bandwidth Usage
+            </button>
+          </div>
+
+          <div className="hidden items-center gap-3 font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400 sm:flex">
+            <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              {activeCount} Online
+            </span>
+            <span>WiFi {wifiActiveCount}</span>
+            <span>LAN {lanActiveCount}</span>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2 (Clients Page): Client Bandwidth Usage */}
+      {viewMode === 'clients' && clientsSubTab === 'usage' && (
+        <TrafficHistoryCard settings={settings} searchQuery={searchQuery} section="clients" />
+      )}
+
+      {/* TAB 1 (Clients Page): DHCP Leases & Active Clients Table */}
+      {viewMode === 'clients' && clientsSubTab === 'connected' && (
       <div className="space-y-4">
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

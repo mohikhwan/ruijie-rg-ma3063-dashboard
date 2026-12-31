@@ -69,7 +69,7 @@ const TARGET_LABEL: Record<NavSection, string> = {
   overview: 'Overview',
   servers: 'Mini Servers',
   cameras: 'IP Cameras',
-  network: 'Network & WAN',
+  network: 'Network',
   clients: 'Clients',
   parental: 'Parental',
   system: 'System',

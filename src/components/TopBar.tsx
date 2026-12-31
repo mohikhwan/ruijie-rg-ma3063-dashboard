@@ -71,12 +71,12 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'LAN IP cameras, RTSP/ONVIF streams & live reachability',
   },
   network: {
-    title: 'Network & WAN',
+    title: 'Network',
     subtitle: 'ISP health, real-time WAN traffic, bandwidth history, speedtest & interfaces',
   },
   clients: {
-    title: 'Connected Clients',
-    subtitle: 'Active WiFi & LAN devices, static DHCP leases, QoS limits & access control',
+    title: 'Clients',
+    subtitle: 'Connected WiFi & LAN devices, bandwidth usage, static DHCP & access control',
   },
   parental: {
     title: 'Parental Controls & DNS Filter',
