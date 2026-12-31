@@ -42,7 +42,6 @@ import type {
   DhcpAclMode,
   DhcpBlacklistEntry,
   DhcpClient,
-  ParentalConfig,
   ParentalResponse,
   SpeedtestStatus,
   StaticDhcpLease,
@@ -52,14 +51,10 @@ import type {
 import {
   EMPTY_SPEEDTEST_STATUS,
   cancelWanSpeedtest,
-  fetchParentalConfig,
   fetchSpeedtestStatus,
-  overrideParentalClient,
-  saveParentalConfig,
   startWanSpeedtest,
   type SaveDeviceMetaPayload,
 } from '../services/api'
-import { generateFallbackParentalResponse } from '../services/mockData'
 import {
   DEVICE_ICON_OPTIONS,
   getClientDisplayName,
@@ -67,7 +62,6 @@ import {
 } from '../utils/deviceIcons'
 import { formatMbps, formatShortUptime } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
-import { ParentalControlsPanel } from './ParentalControlsPanel'
 import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
 import { TrafficHistoryCard } from './TrafficHistoryCard'
 
@@ -76,6 +70,8 @@ interface NetworkViewProps {
   history: TelemetryPoint[]
   settings: DashboardSettings
   searchQuery: string
+  parental: ParentalResponse
+  onOpenParentalSchedule?: (client: DhcpClient) => void
   onTrustDevice?: (client: DhcpClient) => Promise<void>
   onUntrustDevice?: (mac: string) => Promise<void>
   onTrustAllDevices?: () => Promise<void>
@@ -340,6 +336,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   history,
   settings,
   searchQuery,
+  parental,
+  onOpenParentalSchedule,
   onTrustDevice,
   onUntrustDevice,
   onTrustAllDevices,
@@ -390,93 +388,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   const [speedProtocol, setSpeedProtocol] = useState<'https' | 'http'>('http')
   const [speedActionBusy, setSpeedActionBusy] = useState(false)
   const [speedLocalError, setSpeedLocalError] = useState<string | null>(null)
-  const [parental, setParental] = useState<ParentalResponse>(() =>
-    generateFallbackParentalResponse()
-  )
-  const [parentalBusy, setParentalBusy] = useState(false)
-  const [parentalNotice, setParentalNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(
-    null
-  )
-  const [parentalModalRequest, setParentalModalRequest] = useState<{
-    mac: string
-    label?: string
-    nonce: number
-  } | null>(null)
   const { interfaces, clients } = snapshot
 
-  const refreshParental = useCallback(async () => {
-    const next = await fetchParentalConfig(settings)
-    setParental(next)
-  }, [settings])
-
-  useEffect(() => {
-    void refreshParental()
-    const timer = setInterval(() => {
-      void refreshParental()
-    }, 30_000)
-    return () => clearInterval(timer)
-  }, [refreshParental])
-
-  const handleSaveParental = async (nextCfg: ParentalConfig): Promise<boolean> => {
-    setParentalBusy(true)
-    setParentalNotice(null)
-    const res = await saveParentalConfig(settings, nextCfg, parental.source === 'fallback')
-    if (res.ok) {
-      if (res.response) {
-        setParental(res.response)
-      } else {
-        await refreshParental()
-      }
-      setParentalNotice({
-        tone: 'ok',
-        text:
-          parental.source === 'fallback'
-            ? 'Parental controls updated in local preview mode.'
-            : 'Parental controls saved — firewall schedules & dnsmasq blocklist synced.',
-      })
-      setParentalBusy(false)
-      return true
-    }
-    setParentalNotice({ tone: 'err', text: res.error || 'Failed to save parental controls.' })
-    setParentalBusy(false)
-    return false
-  }
-
-  const handleOverrideParental = async (mac: string, durationMinutes: number): Promise<boolean> => {
-    setParentalBusy(true)
-    setParentalNotice(null)
-    const res = await overrideParentalClient(
-      settings,
-      { mac, durationMinutes },
-      parental.source === 'fallback'
-    )
-    if (res.ok) {
-      if (res.response) {
-        setParental(res.response)
-      } else {
-        await refreshParental()
-      }
-      setParentalNotice({
-        tone: 'ok',
-        text:
-          durationMinutes > 0
-            ? `Temporarily allowed ${mac} for ${durationMinutes} minutes.`
-            : `Resumed recurring bedtime schedule for ${mac}.`,
-      })
-      setParentalBusy(false)
-      return true
-    }
-    setParentalNotice({ tone: 'err', text: res.error || 'Failed to update schedule override.' })
-    setParentalBusy(false)
-    return false
-  }
-
   const openParentalModalForClient = (client: DhcpClient) => {
-    setParentalModalRequest({
-      mac: client.mac,
-      label: getClientDisplayName(client),
-      nonce: Date.now(),
-    })
+    onOpenParentalSchedule?.(client)
   }
 
   const refreshSpeedtest = useCallback(async () => {
@@ -3216,19 +3131,6 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
           )}
       </section>
-
-      {/* Per-Client Parental Schedules (Bedtime Rules) & Domain Blocking (#17) */}
-      <ParentalControlsPanel
-        parental={parental}
-        clients={clients}
-        routerLocalTime={snapshot.system.localTime}
-        busy={parentalBusy}
-        notice={parentalNotice}
-        onSaveConfig={handleSaveParental}
-        onOverrideClient={handleOverrideParental}
-        externalModalRequest={parentalModalRequest}
-        onClearExternalRequest={() => setParentalModalRequest(null)}
-      />
       </div>
       )}
 

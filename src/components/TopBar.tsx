@@ -74,6 +74,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Network & Connected Clients',
     subtitle: 'WAN (PPPoE) / LAN Bridge interfaces and active DHCP leases',
   },
+  parental: {
+    title: 'Parental Controls & DNS Filter',
+    subtitle: 'Per-client bedtime/study WAN schedules & global dnsmasq domain blocking',
+  },
   system: {
     title: 'System Processes & Logs',
     subtitle: 'Router quick controls, backup/restore, storage mounts & live logread',

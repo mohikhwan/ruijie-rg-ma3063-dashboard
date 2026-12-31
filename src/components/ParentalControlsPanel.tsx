@@ -36,6 +36,7 @@ interface ParentalControlsPanelProps {
   parental: ParentalResponse
   clients: DhcpClient[]
   routerLocalTime?: string
+  searchQuery?: string
   busy: boolean
   notice: { tone: 'ok' | 'err'; text: string } | null
   onSaveConfig: (next: ParentalConfig) => Promise<boolean>
@@ -133,6 +134,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
   parental,
   clients,
   routerLocalTime,
+  searchQuery = '',
   busy,
   notice,
   onSaveConfig,
@@ -146,12 +148,43 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
   const [modalDraft, setModalDraft] = useState<ScheduleModalDraft | null>(null)
   const [modalError, setModalError] = useState<string | null>(null)
   const [schedulePage, setSchedulePage] = useState(1)
+  const [scheduleFilter, setScheduleFilter] = useState<'all' | 'blocking' | 'enabled' | 'off'>('all')
   const [categoryModal, setCategoryModal] = useState<CategoryModalDraft | null>(null)
   const [categoryModalError, setCategoryModalError] = useState<string | null>(null)
 
+  const clientByMac = useMemo(() => {
+    const map = new Map<string, DhcpClient>()
+    for (const c of clients) {
+      map.set(c.mac.toUpperCase(), c)
+    }
+    return map
+  }, [clients])
+
+  const filteredSchedules = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return config.clientSchedules.filter((rule) => {
+      const upper = rule.mac.toUpperCase()
+      const rt = clientStates[upper]
+      const isRuleActive = Boolean(rt?.activeRuleIds?.includes(rule.id))
+      if (scheduleFilter === 'blocking' && !isRuleActive) return false
+      if (scheduleFilter === 'enabled' && !rule.enabled) return false
+      if (scheduleFilter === 'off' && rule.enabled) return false
+      if (!q) return true
+      const matched = clientByMac.get(upper)
+      const devName = matched ? getClientDisplayName(matched).toLowerCase() : ''
+      return (
+        rule.label.toLowerCase().includes(q) ||
+        rule.mac.toLowerCase().includes(q) ||
+        devName.includes(q) ||
+        rule.startTime.includes(q) ||
+        rule.endTime.includes(q)
+      )
+    })
+  }, [config.clientSchedules, clientStates, scheduleFilter, searchQuery, clientByMac])
+
   const totalSchedulePages = Math.max(
     1,
-    Math.ceil(config.clientSchedules.length / SCHEDULES_PER_PAGE)
+    Math.ceil(filteredSchedules.length / SCHEDULES_PER_PAGE)
   )
 
   useEffect(() => {
@@ -162,8 +195,8 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
 
   const paginatedSchedules = useMemo(() => {
     const start = (schedulePage - 1) * SCHEDULES_PER_PAGE
-    return config.clientSchedules.slice(start, start + SCHEDULES_PER_PAGE)
-  }, [config.clientSchedules, schedulePage])
+    return filteredSchedules.slice(start, start + SCHEDULES_PER_PAGE)
+  }, [filteredSchedules, schedulePage])
 
   const resolvedCategories = useMemo(() => {
     const builtins = PARENTAL_CATEGORY_PRESETS.map((preset) => {
@@ -238,14 +271,6 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [modalDraft, categoryModal, busy])
-
-  const clientByMac = useMemo(() => {
-    const map = new Map<string, DhcpClient>()
-    for (const c of clients) {
-      map.set(c.mac.toUpperCase(), c)
-    }
-    return map
-  }, [clients])
 
   const openNewScheduleModal = () => {
     setModalError(null)
@@ -541,67 +566,115 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
   }
 
   const activeBlockedCount = parental.activeBlockedMacs.length
+  const enabledScheduleCount = config.clientSchedules.filter((r) => r.enabled).length
+  const activeOverrideCount = Object.values(clientStates).filter(
+    (st) => st.overrideActive && st.overrideUntil > parental.serverTimestamp
+  ).length
   const clockDisplay = routerLocalTime || parental.localTime || '—'
 
   return (
-    <section className="glass-panel rounded-3xl p-5 sm:p-6">
-      {/* Header + Router Clock Banner */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
-            <CalendarClock className="h-5 w-5" />
+    <div className="space-y-5">
+      {/* Top KPI Summary Strip */}
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="glass-panel rounded-2xl p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Active Bedtime
+            </span>
+            <Moon
+              className={`h-4 w-4 ${
+                activeBlockedCount > 0 ? 'text-violet-500' : 'text-slate-400'
+              }`}
+            />
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                Parental Controls &amp; Domain Blocking
-              </h3>
-              {activeBlockedCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-violet-700 dark:text-violet-300">
-                  <Moon className="h-3 w-3" />
-                  {activeBlockedCount} in bedtime window
-                </span>
-              )}
-              {parental.source === 'fallback' && (
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                  Demo Preview
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Per-MAC bedtime/study WAN schedules (conflict-safe with manual blocks) &amp; global{' '}
-              <span className="font-mono-tabular">dnsmasq</span> domain filtering
-            </p>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="font-mono-tabular text-xl font-bold text-slate-900 dark:text-white">
+              {activeBlockedCount}
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {activeBlockedCount === 1 ? 'device blocked' : 'devices blocked'}
+            </span>
           </div>
+          <p className="mt-1 truncate text-[10.5px] text-slate-400">
+            {activeOverrideCount > 0
+              ? `${activeOverrideCount} on temporary allow`
+              : 'Conflict-safe WAN schedule'}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/[0.04] px-3 py-1.5 text-xs text-slate-600 dark:bg-white/[0.06] dark:text-slate-300"
-            title="Verify NTP router clock accuracy for recurring bedtime schedules"
-          >
-            <Clock className="h-3.5 w-3.5 text-violet-500" />
-            Router Clock:{' '}
-            <strong className="font-mono-tabular text-slate-900 dark:text-white">
-              {clockDisplay}
-            </strong>
-          </span>
-
-          <button
-            type="button"
-            disabled={busy}
-            onClick={openNewScheduleModal}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-violet-500 disabled:opacity-60"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Schedule
-          </button>
+        <div className="glass-panel rounded-2xl p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Device Schedules
+            </span>
+            <CalendarClock className="h-4 w-4 text-sky-500" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="font-mono-tabular text-xl font-bold text-slate-900 dark:text-white">
+              {enabledScheduleCount}
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              / {config.clientSchedules.length} enabled
+            </span>
+          </div>
+          <p className="mt-1 truncate text-[10.5px] text-slate-400">
+            Per-MAC bedtime &amp; study rules
+          </p>
         </div>
-      </div>
+
+        <div className="glass-panel rounded-2xl p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              DNS Domain Filter
+            </span>
+            <Globe
+              className={`h-4 w-4 ${
+                config.domainBlockingEnabled ? 'text-emerald-500' : 'text-slate-400'
+              }`}
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="font-mono-tabular text-xl font-bold text-slate-900 dark:text-white">
+              {config.domainBlockingEnabled ? parental.effectiveDomainCount : 0}
+            </span>
+            <span
+              className={`text-[11px] font-semibold ${
+                config.domainBlockingEnabled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              {config.domainBlockingEnabled ? 'domains active' : 'paused'}
+            </span>
+          </div>
+          <p className="mt-1 truncate text-[10.5px] text-slate-400">
+            {config.enabledCategories.length} preset{config.enabledCategories.length === 1 ? '' : 's'} ·{' '}
+            {config.blockedDomains.length} custom
+          </p>
+        </div>
+
+        <div className="glass-panel rounded-2xl p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Router Clock
+            </span>
+            <Clock className="h-4 w-4 text-indigo-500" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="font-mono-tabular truncate text-sm font-bold text-slate-900 dark:text-white sm:text-base">
+              {clockDisplay.split(' ')[1] || clockDisplay}
+            </span>
+          </div>
+          <p className="font-mono-tabular mt-1 truncate text-[10.5px] text-slate-400">
+            {clockDisplay.includes(' ') ? clockDisplay.split(' ')[0] : 'NTP schedule clock'}
+            {parental.source === 'fallback' ? ' · Demo' : ''}
+          </p>
+        </div>
+      </section>
 
       {notice && (
         <div
-          className={`mt-3.5 flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs font-medium ${
+          className={`flex items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-medium ${
             notice.tone === 'ok'
               ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
               : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
@@ -616,36 +689,104 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
         </div>
       )}
 
-      {/* Main Split Grid: Per-Client Bedtime Schedules + Global Domain Blocklist */}
-      <div className="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Left: Per-Client Bedtime / Study Rules */}
-        <div className="glass-inset flex flex-col justify-between rounded-2xl p-4 xl:col-span-7">
+      {/* Separate Top-Level Cards: Parental Schedules (Left) & Domain Blocking (Right) */}
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+        {/* Card 1: Per-Client Parental Schedules */}
+        <section className="glass-panel flex flex-col justify-between rounded-3xl p-5 sm:p-6 xl:col-span-7">
           <div>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Per-Client Internet Schedules ({config.clientSchedules.length})
-                </h4>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Blocks WAN forwarding during scheduled windows while preserving LAN &amp; manual blocks
-                </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-violet-500/12 text-violet-600 dark:text-violet-400">
+                  <CalendarClock className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Per-Client Internet Schedules
+                    </h3>
+                    {activeBlockedCount > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                        <Moon className="h-2.5 w-2.5" />
+                        {activeBlockedCount} blocking
+                      </span>
+                    )}
+                    {parental.source === 'fallback' && (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        Demo Preview
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Blocks WAN internet during bedtime/study windows while preserving LAN &amp; manual blocks
+                  </p>
+                </div>
               </div>
-              {config.clientSchedules.length > SCHEDULES_PER_PAGE && (
-                <span className="font-mono-tabular rounded-lg bg-slate-900/[0.05] px-2 py-0.5 text-[10.5px] font-medium text-slate-500 dark:bg-white/[0.07] dark:text-slate-400">
-                  Page {schedulePage}/{totalSchedulePages}
-                </span>
-              )}
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={openNewScheduleModal}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-violet-500 disabled:opacity-60"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Schedule
+              </button>
             </div>
 
-            {config.clientSchedules.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200/80 px-5 py-9 text-center dark:border-white/10">
+            {/* Compact Filter Pills + Page Indicator */}
+            {config.clientSchedules.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.04] p-1 dark:bg-white/[0.05]">
+                  {(
+                    [
+                      { id: 'all', label: `All (${config.clientSchedules.length})` },
+                      { id: 'blocking', label: `Blocking (${activeBlockedCount})` },
+                      { id: 'enabled', label: `Enabled (${enabledScheduleCount})` },
+                      {
+                        id: 'off',
+                        label: `Off (${config.clientSchedules.length - enabledScheduleCount})`,
+                      },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setScheduleFilter(tab.id)
+                        setSchedulePage(1)
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        scheduleFilter === tab.id
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {filteredSchedules.length > SCHEDULES_PER_PAGE && (
+                  <span className="font-mono-tabular rounded-lg bg-slate-900/[0.04] px-2 py-0.5 text-[10.5px] font-medium text-slate-500 dark:bg-white/[0.06] dark:text-slate-400">
+                    Page {schedulePage}/{totalSchedulePages}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="mt-3.5">
+            {filteredSchedules.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200/80 px-5 py-10 text-center dark:border-white/10">
                 <Moon className="h-7 w-7 text-violet-400" />
                 <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  No per-client bedtime schedules configured
+                  {config.clientSchedules.length === 0
+                    ? 'No per-client bedtime schedules configured'
+                    : 'No schedules match the current filter'}
                 </p>
                 <p className="mt-1 max-w-sm text-[11px] text-slate-400">
-                  Click <strong>Add Schedule</strong> or use a device&apos;s action menu (⋯) above to
-                  set recurring bedtime or study windows.
+                  {config.clientSchedules.length === 0
+                    ? 'Click Add Schedule above or pick Set Bedtime Schedule from any client in Network & Clients.'
+                    : 'Try switching the filter tab or clearing your search query.'}
                 </p>
               </div>
             ) : (
@@ -837,15 +978,16 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                 })}
               </div>
             )}
+            </div>
           </div>
 
           {/* Pagination Footer (5 per page) */}
-          {config.clientSchedules.length > SCHEDULES_PER_PAGE && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-[11px] dark:border-white/10">
+          {filteredSchedules.length > SCHEDULES_PER_PAGE && (
+            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3 text-[11px] dark:border-white/10">
               <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
                 Showing {(schedulePage - 1) * SCHEDULES_PER_PAGE + 1}–
-                {Math.min(schedulePage * SCHEDULES_PER_PAGE, config.clientSchedules.length)} of{' '}
-                {config.clientSchedules.length}
+                {Math.min(schedulePage * SCHEDULES_PER_PAGE, filteredSchedules.length)} of{' '}
+                {filteredSchedules.length}
               </span>
               <div className="flex items-center gap-1">
                 <button
@@ -872,24 +1014,26 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
               </div>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Right: Global Domain & Category Blocking (dnsmasq) */}
-        <div className="glass-inset flex flex-col justify-between rounded-2xl p-4 xl:col-span-5">
+        {/* Card 2: Global Domain & Category Blocking (dnsmasq) */}
+        <section className="glass-panel flex flex-col justify-between rounded-3xl p-5 sm:p-6 xl:col-span-5">
           <div>
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Globe className="h-4 w-4 text-sky-500" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                  <Globe className="h-5 w-5" />
+                </div>
                 <div>
-                  <div className="flex items-center gap-1.5">
-                    <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
                       Domain &amp; Category Blocking
-                    </h4>
-                    <span className="rounded-md bg-sky-500/12 px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300">
+                    </h3>
+                    <span className="rounded-md bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
                       Global DNS
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     {config.domainBlockingEnabled
                       ? `${parental.effectiveDomainCount} domains active via /tmp/dnsmasq.d`
                       : 'Paused — toggle ON to enforce dnsmasq sinkhole'}
@@ -904,7 +1048,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
                 aria-label="Toggle DNS Domain Blocking"
                 disabled={busy}
                 onClick={() => void handleToggleDomainBlocking()}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
+                className={`relative mt-1 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
                   config.domainBlockingEnabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               >
@@ -1062,7 +1206,7 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
             <code className="font-mono-tabular">::</code>). Clients using encrypted DoH/DoT bypass
             router DNS.
           </p>
-        </div>
+        </section>
       </div>
 
       {/* Add / Edit Per-Client Schedule Modal (portaled to document.body to escape .glass-panel backdrop-filter containing block) */}
@@ -1495,6 +1639,6 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
           </div>,
           document.body
         )}
-    </section>
+    </div>
   )
 }
