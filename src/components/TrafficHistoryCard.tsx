@@ -838,7 +838,7 @@ export const TrafficHistoryCard: React.FC<TrafficHistoryCardProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              Configure Quota
+              Configure FUP Quota
             </button>
 
             <button

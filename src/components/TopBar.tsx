@@ -71,7 +71,7 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'LAN IP cameras, RTSP/ONVIF streams & live reachability',
   },
   network: {
-    title: 'Network',
+    title: 'Network Monitoring',
     subtitle: 'ISP health, real-time WAN traffic, bandwidth history, speedtest & interfaces',
   },
   clients: {

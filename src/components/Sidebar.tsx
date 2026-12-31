@@ -333,7 +333,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="mx-2 my-2 border-t border-slate-200/70 dark:border-white/10" />
         ) : (
           <div className="mt-5 mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
-            OpenWrt LuCI
+            Ruijie LuCI
           </div>
         )}
         <div className={isCollapsed ? 'space-y-0.5 pb-1' : 'space-y-0.5 pb-1'}>
@@ -345,7 +345,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 href={link.href}
                 target="_blank"
                 rel="noreferrer"
-                title={isCollapsed ? `${link.label} (OpenWrt LuCI)` : undefined}
+                title={isCollapsed ? `${link.label} (Ruijie LuCI)` : undefined}
                 aria-label={link.label}
                 className={`group flex items-center rounded-xl text-[12.5px] font-medium text-slate-500 transition-colors hover:bg-slate-900/[0.04] hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-200 ${
                   isCollapsed
