@@ -1,0 +1,1600 @@
+#!/usr/bin/lua
+-- Ruijie RG-MA3063 WAN & Per-Client Bandwidth History Collector (OpenWrt 15.05.1 / Lua 5.1)
+-- Flash-friendly design:
+--   - High-frequency (5-min) delta sampling stays strictly in RAM (/tmp/dashboard-traffic-live.json).
+--   - Aggregated daily/monthly WAN + per-client totals flush to /etc/dashboard/traffic-history.json
+--     at most once every 2 hours, on day rollover, before reboot/shutdown, or on quota/reset updates.
+--   - Handles 32-bit unsigned counter wraparounds (4 GiB on 32-bit ARM Kernel 4.4.60), PPPoE
+--     reconnects (ifindex / wan uptime change), and router reboots safely without negative deltas.
+--   - Per-client WAN accounting uses an isolated iptables FORWARD chain (mangle -> filter fallback)
+--     with explicit Qualcomm ECM/SFE hardware offload detection.
+
+local cjson = require("cjson")
+local ok_ubus, ubus = pcall(require, "ubus")
+local ok_nixio, nixio_fs = pcall(require, "nixio.fs")
+
+pcall(function() cjson.encode_empty_table_as_object(false) end)
+
+local HISTORY_FILE = os.getenv("DASH_TRAFFIC_HISTORY_FILE") or "/etc/dashboard/traffic-history.json"
+local LIVE_FILE = os.getenv("DASH_TRAFFIC_LIVE_FILE") or "/tmp/dashboard-traffic-live.json"
+local TELEMETRY_HISTORY_FILE = os.getenv("DASH_TELEMETRY_HISTORY_FILE") or "/tmp/dashboard-telemetry-history.json"
+local TELEMETRY_MAX_SAMPLES = 30
+local LOCK_DIR = os.getenv("DASH_TRAFFIC_LOCK_DIR") or "/tmp/dashboard-traffic.lock"
+local DEVICE_META_FILE = os.getenv("DASH_DEVICE_META_FILE") or "/etc/dashboard/device-meta.json"
+local KNOWN_DEVICES_FILE = os.getenv("DASH_KNOWN_DEVICES_FILE") or "/etc/dashboard/known-devices.json"
+local DHCP_LEASES_FILE = os.getenv("DASH_DHCP_LEASES_FILE") or "/tmp/dhcp.leases"
+local LANINFOS_FILE = os.getenv("DASH_LANINFOS_FILE") or "/etc/.laninfos.json"
+
+local ACCT_CHAIN = "DASH_TRAFFIC_ACCT"
+local FLUSH_INTERVAL_SEC = 7200 -- 2 hours (<= 12-14 NAND writes/day)
+local MAX_U32 = 4294967296 -- 2^32 bytes (4 GiB)
+local MAX_PLAUSIBLE_BPS = 150000000 -- 1.2 Gbps ceiling for GbE wraparound validation
+local MAX_HOURLY_WAN_DAYS = 7
+local MAX_DAILY_WAN_ENTRIES = 90
+local MAX_MONTHLY_WAN_ENTRIES = 36
+local MAX_HOURLY_CLIENT_DAYS = 3
+local MAX_HOURLY_CLIENTS_PER_BUCKET = 20
+local MAX_DAILY_CLIENT_DAYS = 31
+local MAX_MONTHLY_CLIENT_MONTHS = 24
+local MAX_CLIENTS_PER_BUCKET = 40
+local MAX_TRACKED_IPS = 64
+
+local ALLOWED_DEVICE_ICONS = {
+	laptop = true, smartphone = true, tablet = true, server = true,
+	camera = true, tv = true, router = true, ap = true, switch = true,
+	nas = true, printer = true, gaming = true, iot = true,
+}
+
+local function trim(s)
+	if not s then return "" end
+	return (tostring(s):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if not f then return false end
+	f:close()
+	return true
+end
+
+local function write_file_atomic(path, content)
+	local tmp = path .. ".tmp"
+	local f = io.open(tmp, "w")
+	if not f then return false end
+	local ok = f:write(content)
+	f:close()
+	if not ok then
+		os.remove(tmp)
+		return false
+	end
+	local renamed = os.rename(tmp, path)
+	if not renamed then
+		local f2 = io.open(path, "w")
+		if not f2 then
+			os.remove(tmp)
+			return false
+		end
+		f2:write(content)
+		f2:close()
+		os.remove(tmp)
+	end
+	return true
+end
+
+local function read_json(path)
+	local raw = read_file(path)
+	if not raw or raw == "" then return nil end
+	local ok, val = pcall(cjson.decode, raw)
+	return ok and val or nil
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd, "r")
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return trim(out)
+end
+
+local function cmd_ok(cmd)
+	local rc = os.execute(cmd .. " </dev/null >/dev/null 2>&1")
+	return (rc == 0 or rc == true)
+end
+
+local function shell_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function normalize_mac(raw)
+	if type(raw) ~= "string" then return nil end
+	local clean = string.upper((raw:gsub("[:%-]", "")))
+	if not clean:match("^[0-9A-F]+$") or #clean ~= 12 then return nil end
+	return string.format(
+		"%s:%s:%s:%s:%s:%s",
+		clean:sub(1, 2), clean:sub(3, 4), clean:sub(5, 6),
+		clean:sub(7, 8), clean:sub(9, 10), clean:sub(11, 12)
+	)
+end
+
+local function is_valid_ipv4(ip)
+	if type(ip) ~= "string" then return false end
+	local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return false end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	return a <= 255 and b <= 255 and c <= 255 and d <= 255
+end
+
+local function fix_empty_arrays(encoded)
+	local array_keys = { "daily", "monthly", "weekly" }
+	for _, k in ipairs(array_keys) do
+		encoded = encoded:gsub('"' .. k .. '":{}', '"' .. k .. '":[]')
+	end
+	return encoded
+end
+
+local function file_mtime(path)
+	if ok_nixio and nixio_fs and nixio_fs.stat then
+		local st = nixio_fs.stat(path)
+		if st and st.mtime then return tonumber(st.mtime) end
+	end
+	return nil
+end
+
+local function acquire_lock()
+	for _ = 1, 8 do
+		if cmd_ok("mkdir " .. shell_quote(LOCK_DIR)) then
+			return true
+		end
+		local mt = file_mtime(LOCK_DIR)
+		if mt and (os.time() - mt) > 30 then
+			os.execute("rmdir " .. shell_quote(LOCK_DIR) .. " >/dev/null 2>&1")
+		else
+			os.execute("usleep 100000 >/dev/null 2>&1 || sleep 1 >/dev/null 2>&1")
+		end
+	end
+	return false
+end
+
+local function release_lock()
+	os.execute("rmdir " .. shell_quote(LOCK_DIR) .. " >/dev/null 2>&1")
+end
+
+-- Pure date helpers (Lua 5.1 safe, no BusyBox `date -d` dependency)
+local function parse_date(date_str)
+	if type(date_str) ~= "string" then return nil end
+	local y, m, d = date_str:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+	if not y then return nil end
+	return tonumber(y), tonumber(m), tonumber(d)
+end
+
+local function date_to_noon_ts(date_str)
+	local y, m, d = parse_date(date_str)
+	if not y then return nil end
+	return os.time({ year = y, month = m, day = d, hour = 12, min = 0, sec = 0 })
+end
+
+local function shift_date(date_str, delta_days)
+	local ts = date_to_noon_ts(date_str)
+	if not ts then return date_str end
+	return os.date("%Y-%m-%d", ts + (delta_days * 86400))
+end
+
+local function shift_month(month_str, delta_months)
+	local y, m = tostring(month_str or ""):match("^(%d%d%d%d)%-(%d%d)$")
+	y, m = tonumber(y), tonumber(m)
+	if not y or not m then return month_str end
+	local total = (y * 12 + (m - 1)) + delta_months
+	local ny = math.floor(total / 12)
+	local nm = (total % 12) + 1
+	return string.format("%04d-%02d", ny, nm)
+end
+
+-- Compute ISP billing cycle boundaries for a given today (YYYY-MM-DD) and reset_day (1..28)
+local function compute_billing_cycle(today_str, reset_day)
+	local y, m, d = parse_date(today_str)
+	if not y then
+		local now_str = os.date("%Y-%m-%d")
+		y, m, d = parse_date(now_str)
+		today_str = now_str
+	end
+	local rday = math.floor(tonumber(reset_day) or 1)
+	if rday < 1 then rday = 1 elseif rday > 28 then rday = 28 end
+
+	local start_y, start_m, end_ts
+	if d >= rday then
+		start_y, start_m = y, m
+		local ny = (m == 12) and (y + 1) or y
+		local nm = (m == 12) and 1 or (m + 1)
+		end_ts = os.time({ year = ny, month = nm, day = rday, hour = 12, min = 0, sec = 0 }) - 86400
+	else
+		start_y = (m == 1) and (y - 1) or y
+		start_m = (m == 1) and 12 or (m - 1)
+		end_ts = os.time({ year = y, month = m, day = rday, hour = 12, min = 0, sec = 0 }) - 86400
+	end
+
+	local start_ts = os.time({ year = start_y, month = start_m, day = rday, hour = 12, min = 0, sec = 0 })
+	local today_ts = os.time({ year = y, month = m, day = d, hour = 12, min = 0, sec = 0 })
+	local total_days = math.max(1, math.floor((end_ts - start_ts) / 86400 + 0.5) + 1)
+	local elapsed_days = math.max(1, math.min(total_days, math.floor((today_ts - start_ts) / 86400 + 0.5) + 1))
+
+	return {
+		cycleStart = os.date("%Y-%m-%d", start_ts),
+		cycleEnd = os.date("%Y-%m-%d", end_ts),
+		totalDays = total_days,
+		daysElapsed = elapsed_days,
+	}
+end
+
+-- Safe delta computation handling 32-bit unsigned wraparound (4 GiB) and interface/reboot resets.
+local function compute_counter_delta(prev_val, curr_val, dt, iface_reset, allow_cold_start)
+	curr_val = tonumber(curr_val)
+	if not curr_val or curr_val < 0 then return 0 end
+	prev_val = tonumber(prev_val)
+
+	if prev_val == nil then
+		if allow_cold_start then
+			return math.floor(curr_val)
+		end
+		return 0
+	end
+
+	if iface_reset then
+		return math.floor(curr_val)
+	end
+
+	if curr_val >= prev_val then
+		return math.floor(curr_val - prev_val)
+	end
+
+	-- curr_val < prev_val on the same interface: distinguish 32-bit wraparound vs counter reset
+	if prev_val < MAX_U32 then
+		local wrap_delta = (MAX_U32 - prev_val) + curr_val
+		local safe_dt = math.max(1, tonumber(dt) or 1)
+		local max_plausible = math.max(64 * 1024 * 1024, safe_dt * MAX_PLAUSIBLE_BPS)
+		if wrap_delta >= 0 and wrap_delta <= max_plausible then
+			return math.floor(wrap_delta)
+		end
+	end
+
+	-- Counter reset (driver reload or 64-bit reset)
+	return math.floor(curr_val)
+end
+
+local function default_quota()
+	return {
+		enabled = false,
+		monthlyLimitGb = 1000,
+		resetDay = 1,
+		warnPercent = 80,
+		alertEnabled = true,
+		lastAlertCycle = "",
+	}
+end
+
+local function sanitize_quota(raw, existing)
+	local base = type(existing) == "table" and existing or default_quota()
+	if type(raw) ~= "table" then
+		return {
+			enabled = (base.enabled == true),
+			monthlyLimitGb = tonumber(base.monthlyLimitGb) or 1000,
+			resetDay = tonumber(base.resetDay) or 1,
+			warnPercent = tonumber(base.warnPercent) or 80,
+			alertEnabled = (base.alertEnabled ~= false),
+			lastAlertCycle = tostring(base.lastAlertCycle or ""),
+		}
+	end
+
+	local enabled = (base.enabled == true)
+	if raw.enabled ~= nil then
+		enabled = (raw.enabled == true)
+	end
+	local limit_gb = tonumber(raw.monthlyLimitGb) or tonumber(base.monthlyLimitGb) or 1000
+	if limit_gb < 1 then limit_gb = 1 elseif limit_gb > 1000000 then limit_gb = 1000000 end
+	limit_gb = math.floor(limit_gb * 10 + 0.5) / 10
+
+	local reset_day = math.floor(tonumber(raw.resetDay) or tonumber(base.resetDay) or 1)
+	if reset_day < 1 then reset_day = 1 elseif reset_day > 28 then reset_day = 28 end
+
+	local warn_pct = math.floor(tonumber(raw.warnPercent) or tonumber(base.warnPercent) or 80)
+	if warn_pct < 50 then warn_pct = 50 elseif warn_pct > 99 then warn_pct = 99 end
+
+	local alert_en = (base.alertEnabled ~= false)
+	if raw.alertEnabled ~= nil then
+		alert_en = (raw.alertEnabled == true)
+	end
+	local last_cycle = tostring(raw.lastAlertCycle or base.lastAlertCycle or "")
+	if raw.monthlyLimitGb ~= nil or raw.resetDay ~= nil or raw.warnPercent ~= nil or raw.enabled ~= nil then
+		-- Reset one-time alert latch when user explicitly updates quota settings
+		last_cycle = ""
+	end
+
+	return {
+		enabled = enabled,
+		monthlyLimitGb = limit_gb,
+		resetDay = reset_day,
+		warnPercent = warn_pct,
+		alertEnabled = alert_en,
+		lastAlertCycle = last_cycle,
+	}
+end
+
+local function load_history()
+	local h = read_json(HISTORY_FILE)
+	if type(h) ~= "table" then h = {} end
+	h.version = 1
+	h.wanDevice = tostring(h.wanDevice or "")
+	h.updatedAt = tostring(h.updatedAt or "")
+	h.lastFlushedTs = tonumber(h.lastFlushedTs) or 0
+	h.quota = sanitize_quota(nil, h.quota)
+	if type(h.hourly) ~= "table" then h.hourly = {} end
+	if type(h.daily) ~= "table" then h.daily = {} end
+	if type(h.monthly) ~= "table" then h.monthly = {} end
+	if type(h.clientsHourly) ~= "table" then h.clientsHourly = {} end
+	if type(h.clientsDaily) ~= "table" then h.clientsDaily = {} end
+	if type(h.clientsMonthly) ~= "table" then h.clientsMonthly = {} end
+	return h
+end
+
+local function load_live()
+	local l = read_json(LIVE_FILE)
+	if type(l) ~= "table" then l = {} end
+	if type(l.wan) ~= "table" then l.wan = {} end
+	if type(l.clients) ~= "table" then l.clients = {} end
+	if type(l.clients.ruleIps) ~= "table" then l.clients.ruleIps = {} end
+	if type(l.clients.prevCounters) ~= "table" then l.clients.prevCounters = {} end
+	if type(l.clients.pending) ~= "table" then l.clients.pending = {} end
+	if type(l.clients.hourlyPending) ~= "table" then l.clients.hourlyPending = {} end
+	if type(l.wanPending) ~= "table" then l.wanPending = {} end
+	if type(l.wanHourlyPending) ~= "table" then l.wanHourlyPending = {} end
+	l.lastSampleTs = tonumber(l.lastSampleTs) or 0
+	l.lastFlushTs = tonumber(l.lastFlushTs) or 0
+	return l
+end
+
+-- Prune per-client bucket to keep /overlay JSON compact (< ~20 KB)
+local function prune_client_bucket(bucket, max_entries)
+	if type(bucket) ~= "table" then return {} end
+	local items = {}
+	for mac, pair in pairs(bucket) do
+		if type(pair) == "table" then
+			local rx = math.floor(tonumber(pair[1]) or 0)
+			local tx = math.floor(tonumber(pair[2]) or 0)
+			local tot = rx + tx
+			if tot > 0 then
+				items[#items + 1] = { mac = mac, rx = rx, tx = tx, total = tot }
+			end
+		end
+	end
+	table.sort(items, function(a, b) return a.total > b.total end)
+	local out = {}
+	for i = 1, math.min(max_entries, #items) do
+		local it = items[i]
+		out[it.mac] = { it.rx, it.tx }
+	end
+	return out
+end
+
+-- Merge pending RAM deltas into a history table (non-destructive if called on a clone)
+local function apply_pending_to_history(hist, live, today_str)
+	-- 1. WAN daily & monthly
+	local daily_map = {}
+	for _, entry in ipairs(hist.daily or {}) do
+		if type(entry) == "table" and type(entry.date) == "string" then
+			daily_map[entry.date] = {
+				date = entry.date,
+				rxBytes = math.floor(tonumber(entry.rxBytes) or 0),
+				txBytes = math.floor(tonumber(entry.txBytes) or 0),
+			}
+		end
+	end
+
+	local monthly_map = {}
+	for _, entry in ipairs(hist.monthly or {}) do
+		if type(entry) == "table" and type(entry.month) == "string" then
+			monthly_map[entry.month] = {
+				month = entry.month,
+				rxBytes = math.floor(tonumber(entry.rxBytes) or 0),
+				txBytes = math.floor(tonumber(entry.txBytes) or 0),
+			}
+		end
+	end
+
+	for date_k, pair in pairs(live.wanPending or {}) do
+		if type(pair) == "table" and parse_date(date_k) then
+			local drx = math.floor(tonumber(pair[1]) or 0)
+			local dtx = math.floor(tonumber(pair[2]) or 0)
+			if drx > 0 or dtx > 0 then
+				local d_ent = daily_map[date_k] or { date = date_k, rxBytes = 0, txBytes = 0 }
+				d_ent.rxBytes = d_ent.rxBytes + drx
+				d_ent.txBytes = d_ent.txBytes + dtx
+				daily_map[date_k] = d_ent
+
+				local mon_k = date_k:sub(1, 7)
+				local m_ent = monthly_map[mon_k] or { month = mon_k, rxBytes = 0, txBytes = 0 }
+				m_ent.rxBytes = m_ent.rxBytes + drx
+				m_ent.txBytes = m_ent.txBytes + dtx
+				monthly_map[mon_k] = m_ent
+			end
+		end
+	end
+
+	-- Ensure today's bucket exists even if 0 bytes
+	if today_str and parse_date(today_str) then
+		if not daily_map[today_str] then
+			daily_map[today_str] = { date = today_str, rxBytes = 0, txBytes = 0 }
+		end
+		local cur_mon = today_str:sub(1, 7)
+		if not monthly_map[cur_mon] then
+			monthly_map[cur_mon] = { month = cur_mon, rxBytes = 0, txBytes = 0 }
+		end
+	end
+
+	local daily_list = {}
+	for _, v in pairs(daily_map) do daily_list[#daily_list + 1] = v end
+	table.sort(daily_list, function(a, b) return a.date < b.date end)
+	while #daily_list > MAX_DAILY_WAN_ENTRIES do
+		table.remove(daily_list, 1)
+	end
+
+	local monthly_list = {}
+	for _, v in pairs(monthly_map) do monthly_list[#monthly_list + 1] = v end
+	table.sort(monthly_list, function(a, b) return a.month < b.month end)
+	while #monthly_list > MAX_MONTHLY_WAN_ENTRIES do
+		table.remove(monthly_list, 1)
+	end
+
+	hist.daily = daily_list
+	hist.monthly = monthly_list
+
+	-- 1b. WAN hourly (last MAX_HOURLY_WAN_DAYS days, hours "00".."23")
+	local wan_hourly = {}
+	for date_k, hr_map in pairs(hist.hourly or {}) do
+		if type(hr_map) == "table" and parse_date(date_k) then
+			wan_hourly[date_k] = {}
+			for hr_k, pair in pairs(hr_map) do
+				if type(pair) == "table" and tostring(hr_k):match("^%d%d$") then
+					wan_hourly[date_k][tostring(hr_k)] = {
+						math.floor(tonumber(pair[1]) or 0),
+						math.floor(tonumber(pair[2]) or 0),
+					}
+				end
+			end
+		end
+	end
+	for date_k, hr_map in pairs(live.wanHourlyPending or {}) do
+		if type(hr_map) == "table" and parse_date(date_k) then
+			wan_hourly[date_k] = wan_hourly[date_k] or {}
+			for hr_k, pair in pairs(hr_map) do
+				if type(pair) == "table" and tostring(hr_k):match("^%d%d$") then
+					local drx = math.floor(tonumber(pair[1]) or 0)
+					local dtx = math.floor(tonumber(pair[2]) or 0)
+					if drx > 0 or dtx > 0 then
+						local cur = wan_hourly[date_k][tostring(hr_k)] or { 0, 0 }
+						cur[1] = cur[1] + drx
+						cur[2] = cur[2] + dtx
+						wan_hourly[date_k][tostring(hr_k)] = cur
+					end
+				end
+			end
+		end
+	end
+	if today_str and parse_date(today_str) and not wan_hourly[today_str] then
+		wan_hourly[today_str] = {}
+	end
+	local wh_keys = {}
+	for k in pairs(wan_hourly) do wh_keys[#wh_keys + 1] = k end
+	table.sort(wh_keys)
+	while #wh_keys > MAX_HOURLY_WAN_DAYS do
+		local oldest = table.remove(wh_keys, 1)
+		wan_hourly[oldest] = nil
+	end
+	hist.hourly = wan_hourly
+
+	-- 2. Per-client daily & monthly
+	local c_daily = {}
+	for date_k, mac_map in pairs(hist.clientsDaily or {}) do
+		if type(mac_map) == "table" and parse_date(date_k) then
+			c_daily[date_k] = {}
+			for mac, pair in pairs(mac_map) do
+				if type(pair) == "table" then
+					c_daily[date_k][mac] = {
+						math.floor(tonumber(pair[1]) or 0),
+						math.floor(tonumber(pair[2]) or 0),
+					}
+				end
+			end
+		end
+	end
+
+	local c_monthly = {}
+	for mon_k, mac_map in pairs(hist.clientsMonthly or {}) do
+		if type(mac_map) == "table" and tostring(mon_k):match("^%d%d%d%d%-%d%d$") then
+			c_monthly[mon_k] = {}
+			for mac, pair in pairs(mac_map) do
+				if type(pair) == "table" then
+					c_monthly[mon_k][mac] = {
+						math.floor(tonumber(pair[1]) or 0),
+						math.floor(tonumber(pair[2]) or 0),
+					}
+				end
+			end
+		end
+	end
+
+	for date_k, mac_map in pairs((live.clients and live.clients.pending) or {}) do
+		if type(mac_map) == "table" and parse_date(date_k) then
+			local mon_k = date_k:sub(1, 7)
+			c_daily[date_k] = c_daily[date_k] or {}
+			c_monthly[mon_k] = c_monthly[mon_k] or {}
+			for mac, pair in pairs(mac_map) do
+				if type(pair) == "table" then
+					local drx = math.floor(tonumber(pair[1]) or 0)
+					local dtx = math.floor(tonumber(pair[2]) or 0)
+					if drx > 0 or dtx > 0 then
+						local cd = c_daily[date_k][mac] or { 0, 0 }
+						cd[1] = cd[1] + drx
+						cd[2] = cd[2] + dtx
+						c_daily[date_k][mac] = cd
+
+						local cm = c_monthly[mon_k][mac] or { 0, 0 }
+						cm[1] = cm[1] + drx
+						cm[2] = cm[2] + dtx
+						c_monthly[mon_k][mac] = cm
+					end
+				end
+			end
+		end
+	end
+
+	-- Prune client daily days (keep last MAX_DAILY_CLIENT_DAYS)
+	local cd_keys = {}
+	for k in pairs(c_daily) do cd_keys[#cd_keys + 1] = k end
+	table.sort(cd_keys)
+	while #cd_keys > MAX_DAILY_CLIENT_DAYS do
+		local oldest = table.remove(cd_keys, 1)
+		c_daily[oldest] = nil
+	end
+	for _, k in ipairs(cd_keys) do
+		c_daily[k] = prune_client_bucket(c_daily[k], MAX_CLIENTS_PER_BUCKET)
+	end
+
+	-- Prune client monthly buckets (keep last MAX_MONTHLY_CLIENT_MONTHS)
+	local cm_keys = {}
+	for k in pairs(c_monthly) do cm_keys[#cm_keys + 1] = k end
+	table.sort(cm_keys)
+	while #cm_keys > MAX_MONTHLY_CLIENT_MONTHS do
+		local oldest = table.remove(cm_keys, 1)
+		c_monthly[oldest] = nil
+	end
+	for _, k in ipairs(cm_keys) do
+		c_monthly[k] = prune_client_bucket(c_monthly[k], MAX_CLIENTS_PER_BUCKET)
+	end
+
+	hist.clientsDaily = c_daily
+	hist.clientsMonthly = c_monthly
+
+	-- 2b. Per-client hourly (last MAX_HOURLY_CLIENT_DAYS days, top MAX_HOURLY_CLIENTS_PER_BUCKET/hour)
+	local c_hourly = {}
+	for date_k, hr_map in pairs(hist.clientsHourly or {}) do
+		if type(hr_map) == "table" and parse_date(date_k) then
+			c_hourly[date_k] = {}
+			for hr_k, mac_map in pairs(hr_map) do
+				if type(mac_map) == "table" and tostring(hr_k):match("^%d%d$") then
+					c_hourly[date_k][tostring(hr_k)] = {}
+					for mac, pair in pairs(mac_map) do
+						if type(pair) == "table" then
+							c_hourly[date_k][tostring(hr_k)][mac] = {
+								math.floor(tonumber(pair[1]) or 0),
+								math.floor(tonumber(pair[2]) or 0),
+							}
+						end
+					end
+				end
+			end
+		end
+	end
+	for date_k, hr_map in pairs((live.clients and live.clients.hourlyPending) or {}) do
+		if type(hr_map) == "table" and parse_date(date_k) then
+			c_hourly[date_k] = c_hourly[date_k] or {}
+			for hr_k, mac_map in pairs(hr_map) do
+				if type(mac_map) == "table" and tostring(hr_k):match("^%d%d$") then
+					local hk = tostring(hr_k)
+					c_hourly[date_k][hk] = c_hourly[date_k][hk] or {}
+					for mac, pair in pairs(mac_map) do
+						if type(pair) == "table" then
+							local drx = math.floor(tonumber(pair[1]) or 0)
+							local dtx = math.floor(tonumber(pair[2]) or 0)
+							if drx > 0 or dtx > 0 then
+								local cur = c_hourly[date_k][hk][mac] or { 0, 0 }
+								cur[1] = cur[1] + drx
+								cur[2] = cur[2] + dtx
+								c_hourly[date_k][hk][mac] = cur
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	local ch_keys = {}
+	for k in pairs(c_hourly) do ch_keys[#ch_keys + 1] = k end
+	table.sort(ch_keys)
+	while #ch_keys > MAX_HOURLY_CLIENT_DAYS do
+		local oldest = table.remove(ch_keys, 1)
+		c_hourly[oldest] = nil
+	end
+	for _, dk in ipairs(ch_keys) do
+		for hk, bucket in pairs(c_hourly[dk]) do
+			c_hourly[dk][hk] = prune_client_bucket(bucket, MAX_HOURLY_CLIENTS_PER_BUCKET)
+		end
+	end
+	hist.clientsHourly = c_hourly
+
+	return hist
+end
+
+local function read_router_uptime()
+	local raw = read_file("/proc/uptime") or "0"
+	return tonumber(raw:match("^([0-9%.]+)")) or 0
+end
+
+local function detect_wan_info()
+	local dev, wan_uptime, wan_up = nil, 0, false
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			local wan = conn:call("network.interface.wan", "status", {})
+			conn:close()
+			if type(wan) == "table" then
+				wan_up = (wan.up == true)
+				wan_uptime = tonumber(wan.uptime) or 0
+				local cand = wan.l3_device or wan.device
+				if type(cand) == "string" and cand:match("^[%w_%-%.]+$") then
+					dev = cand
+				end
+			end
+		end
+	end
+	if not dev then
+		local route = run_cmd("ip route show default 2>/dev/null | head -n 1")
+		dev = route:match("dev%s+([%w_%-%.]+)")
+	end
+	if not dev then
+		for _, cand in ipairs({ "pppoe-wan", "wan", "eth0" }) do
+			if file_exists("/sys/class/net/" .. cand .. "/statistics/rx_bytes") then
+				dev = cand
+				break
+			end
+		end
+	end
+	if not dev then return nil end
+
+	local rx_raw = tonumber(trim(read_file("/sys/class/net/" .. dev .. "/statistics/rx_bytes") or ""))
+	local tx_raw = tonumber(trim(read_file("/sys/class/net/" .. dev .. "/statistics/tx_bytes") or ""))
+	if not rx_raw or not tx_raw then
+		local pnd = read_file("/proc/net/dev") or ""
+		for line in pnd:gmatch("[^\n]+") do
+			local d, rest = line:match("^%s*([^:]+):(.*)$")
+			if d == dev and rest then
+				local nums = {}
+				for n in rest:gmatch("%d+") do nums[#nums + 1] = tonumber(n) end
+				if #nums >= 10 then
+					rx_raw = nums[1]
+					tx_raw = nums[9]
+				end
+				break
+			end
+		end
+	end
+	if not rx_raw or not tx_raw then return nil end
+
+	local ifindex = tonumber(trim(read_file("/sys/class/net/" .. dev .. "/ifindex") or "")) or 0
+	return {
+		dev = dev,
+		ifindex = ifindex,
+		rxRaw = rx_raw,
+		txRaw = tx_raw,
+		wanUptime = wan_uptime,
+		wanUp = wan_up,
+	}
+end
+
+-- Detect Qualcomm ECM / NSS / SFE fast-path offload state on RG-MA3063 (IPQ5018 / Kernel 4.4.60)
+local function detect_fastpath_offload()
+	local ecm_v4 = "/sys/kernel/debug/ecm/front_end_ipv4_stop"
+	if file_exists(ecm_v4) then
+		local v = trim(read_file(ecm_v4) or "")
+		if v == "0" then
+			return true, "qca-ecm",
+				"Qualcomm ECM hardware offload is active; per-client iptables counters may under-count offloaded flows compared to WAN totals unless fast-path is paused."
+		end
+		return false, "qca-ecm-paused", nil
+	end
+
+	local fc_pkts = "/sys/fast_classifier/offload_at_pkts"
+	if file_exists(fc_pkts) then
+		local n = tonumber(trim(read_file(fc_pkts) or "")) or 0
+		if n > 0 and n < 1000000 then
+			return true, "qca-sfe",
+				"Shortcut-FE (SFE) fast-path offload is active; per-client iptables counters may under-count offloaded flows compared to WAN totals."
+		end
+		return false, "qca-sfe-paused", nil
+	end
+
+	local fp = "/proc/sys/net/ipv4/fast_path"
+	if file_exists(fp) then
+		local v = trim(read_file(fp) or "")
+		if v == "1" then
+			return true, "fast-path",
+				"Kernel fast-path offload is active; per-client iptables counters may under-count offloaded flows."
+		end
+		return false, "fast-path-paused", nil
+	end
+
+	return false, "none", nil
+end
+
+-- Build unified client directory (IP -> MAC and MAC -> live info) from DHCP, .laninfos.json, ARP, UCI static leases
+local function discover_lan_clients()
+	local by_mac = {}
+	local ip_to_mac = {}
+
+	local function ensure(mac_raw)
+		local mac = normalize_mac(mac_raw)
+		if not mac then return nil end
+		if not by_mac[mac] then
+			by_mac[mac] = {
+				mac = mac,
+				hostname = "",
+				ip = "",
+				active = false,
+				connectionType = nil,
+				band = nil,
+				port = nil,
+			}
+		end
+		return by_mac[mac]
+	end
+
+	-- 1. DHCP leases
+	local leases = read_file(DHCP_LEASES_FILE) or ""
+	for line in leases:gmatch("[^\n]+") do
+		local _, mac_raw, ip, host = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		local c = ensure(mac_raw)
+		if c and is_valid_ipv4(ip) then
+			c.ip = ip
+			c.active = true
+			if host and host ~= "*" and host ~= ip then c.hostname = host end
+			ip_to_mac[ip] = c.mac
+		end
+	end
+
+	-- 2. Ruijie /etc/.laninfos.json
+	local laninfos = read_json(LANINFOS_FILE)
+	if type(laninfos) == "table" then
+		for _, item in ipairs(laninfos) do
+			if type(item) == "table" and item.mac then
+				local c = ensure(item.mac)
+				if c then
+					local is_wifi = (tonumber(item.connecttype) == 1)
+					local is_active = (tonumber(item.active) == 1)
+					c.active = is_active
+					c.connectionType = is_wifi and "wifi" or "lan"
+					if item.band and tostring(item.band) ~= "" then c.band = tostring(item.band) end
+					if (not is_wifi) and tonumber(item.port) then c.port = tonumber(item.port) end
+					if is_valid_ipv4(tostring(item.ip or "")) then
+						c.ip = tostring(item.ip)
+						ip_to_mac[c.ip] = c.mac
+					end
+					local ih = tostring(item.hostname or "")
+					if ih ~= "" and ih ~= c.ip and c.hostname == "" then
+						c.hostname = ih
+					end
+				end
+			end
+		end
+	end
+
+	-- 3. ARP table (catches static-IP LAN devices like mini servers / cameras)
+	local arp = read_file("/proc/net/arp") or ""
+	for line in arp:gmatch("[^\n]+") do
+		local ip, _, flags, mac_raw = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if is_valid_ipv4(ip) and mac_raw and mac_raw ~= "00:00:00:00:00:00" then
+			local c = ensure(mac_raw)
+			if c then
+				if c.ip == "" then c.ip = ip end
+				if flags == "0x2" then c.active = true end
+				ip_to_mac[ip] = c.mac
+			end
+		end
+	end
+
+	-- 4. Static UCI DHCP hosts
+	local uci_raw = run_cmd("uci -q show dhcp 2>/dev/null")
+	local hosts = {}
+	for line in uci_raw:gmatch("[^\r\n]+") do
+		local sec = line:match("^dhcp%.([^%.=]+)=host$")
+		if sec then
+			hosts[sec] = hosts[sec] or {}
+		else
+			local s, field, val = line:match("^dhcp%.([^%.=]+)%.([%w_]+)=(.*)$")
+			if s and hosts[s] and (field == "mac" or field == "ip" or field == "name") then
+				val = trim(val):gsub("^'", ""):gsub("'$", "")
+				hosts[s][field] = val
+			end
+		end
+	end
+	for _, h in pairs(hosts) do
+		local c = ensure(h.mac)
+		if c then
+			if is_valid_ipv4(h.ip) then
+				if c.ip == "" then c.ip = h.ip end
+				if not ip_to_mac[h.ip] then ip_to_mac[h.ip] = c.mac end
+			end
+			if h.name and h.name ~= "" and c.hostname == "" then
+				c.hostname = h.name
+			end
+		end
+	end
+
+	return by_mac, ip_to_mac
+end
+
+-- Parse `iptables -t <table> -L DASH_TRAFFIC_ACCT -vxn` output into { [ip] = { rx, tx } }
+local function parse_iptables_counters(raw)
+	local counters = {}
+	if type(raw) ~= "string" or raw == "" then return counters end
+	for line in raw:gmatch("[^\r\n]+") do
+		local toks = {}
+		for tok in line:gmatch("%S+") do toks[#toks + 1] = tok end
+		if #toks >= 8 then
+			local pkts = tonumber(toks[1])
+			local bytes = tonumber(toks[2])
+			if pkts and bytes then
+				local dst = (toks[#toks] or ""):gsub("/32$", "")
+				local src = (toks[#toks - 1] or ""):gsub("/32$", "")
+				local out_if = toks[#toks - 2] or ""
+				local in_if = toks[#toks - 3] or ""
+				if out_if == "br-lan" and is_valid_ipv4(dst) then
+					counters[dst] = counters[dst] or { 0, 0 }
+					counters[dst][1] = counters[dst][1] + bytes
+				elseif in_if == "br-lan" and is_valid_ipv4(src) then
+					counters[src] = counters[src] or { 0, 0 }
+					counters[src][2] = counters[src][2] + bytes
+				end
+			end
+		end
+	end
+	return counters
+end
+
+local function ensure_acct_chain(preferred_table)
+	if not cmd_ok("which iptables") then return nil end
+	local tables = preferred_table == "filter" and { "filter", "mangle" } or { "mangle", "filter" }
+	for _, tbl in ipairs(tables) do
+		local tflag = (tbl == "mangle") and "-t mangle " or ""
+		local exists = cmd_ok("iptables " .. tflag .. "-L " .. ACCT_CHAIN .. " -n")
+		if not exists then
+			exists = cmd_ok("iptables " .. tflag .. "-N " .. ACCT_CHAIN)
+		end
+		if exists then
+			if not cmd_ok("iptables " .. tflag .. "-C FORWARD -j " .. ACCT_CHAIN) then
+				cmd_ok("iptables " .. tflag .. "-I FORWARD 1 -j " .. ACCT_CHAIN)
+			end
+			return tbl
+		end
+	end
+	return nil
+end
+
+local function read_acct_counters(tbl)
+	if not tbl then return {} end
+	local tflag = (tbl == "mangle") and "-t mangle " or ""
+	local raw = run_cmd("iptables " .. tflag .. "-L " .. ACCT_CHAIN .. " -vxn 2>/dev/null")
+	return parse_iptables_counters(raw)
+end
+
+-- Harvest iptables per-client deltas BEFORE updating rules, then add any newly discovered client IPs
+local function sample_and_sync_clients(live, today_str, hour_str, by_mac, ip_to_mac)
+	local offload_detected, offload_type, offload_note = detect_fastpath_offload()
+	local prev_tbl = (live.clients.engine == "iptables-filter") and "filter" or "mangle"
+	local tbl = ensure_acct_chain(prev_tbl)
+
+	if not tbl then
+		live.clients.engine = "none"
+		live.clients.offloadDetected = offload_detected
+		live.clients.offloadType = offload_type
+		live.clients.offloadNote = offload_note
+		return 0
+	end
+
+	local engine = (tbl == "mangle") and "iptables-mangle" or "iptables-filter"
+	local counters = read_acct_counters(tbl)
+	local prev_counters = live.clients.prevCounters or {}
+	local prev_rule_ips = live.clients.ruleIps or {}
+	local pending = live.clients.pending or {}
+	pending[today_str] = pending[today_str] or {}
+	local h_pending = live.clients.hourlyPending or {}
+	h_pending[today_str] = h_pending[today_str] or {}
+	h_pending[today_str][hour_str] = h_pending[today_str][hour_str] or {}
+
+	-- 1. Harvest deltas from existing rules using the MAC recorded when those rules were created
+	for ip, pair in pairs(counters) do
+		local mac = prev_rule_ips[ip] or ip_to_mac[ip]
+		if mac then
+			local prev = prev_counters[ip]
+			local prev_rx = type(prev) == "table" and tonumber(prev[1]) or nil
+			local prev_tx = type(prev) == "table" and tonumber(prev[2]) or nil
+			local drx, dtx = 0, 0
+			if prev_rx ~= nil then
+				drx = (pair[1] >= prev_rx) and (pair[1] - prev_rx) or pair[1]
+			else
+				drx = pair[1]
+			end
+			if prev_tx ~= nil then
+				dtx = (pair[2] >= prev_tx) and (pair[2] - prev_tx) or pair[2]
+			else
+				dtx = pair[2]
+			end
+			if drx > 0 or dtx > 0 then
+				local p = pending[today_str][mac] or { 0, 0 }
+				p[1] = p[1] + math.floor(drx)
+				p[2] = p[2] + math.floor(dtx)
+				pending[today_str][mac] = p
+
+				local hp = h_pending[today_str][hour_str][mac] or { 0, 0 }
+				hp[1] = hp[1] + math.floor(drx)
+				hp[2] = hp[2] + math.floor(dtx)
+				h_pending[today_str][hour_str][mac] = hp
+			end
+		end
+	end
+
+	-- 2. Sync rules: add any new client IPs (bounded to MAX_TRACKED_IPS), avoid flushing unchanged rules
+	local tflag = (tbl == "mangle") and "-t mangle " or ""
+	local next_rule_ips = {}
+	local next_prev_counters = {}
+	local tracked_count = 0
+
+	-- Keep existing rules whose IPs still exist or have counters
+	for ip, pair in pairs(counters) do
+		local mac = ip_to_mac[ip] or prev_rule_ips[ip]
+		if mac then
+			next_rule_ips[ip] = mac
+			next_prev_counters[ip] = { pair[1], pair[2] }
+			tracked_count = tracked_count + 1
+		end
+	end
+
+	-- Order candidate IPs (active first)
+	local candidates = {}
+	for ip, mac in pairs(ip_to_mac) do
+		if not next_rule_ips[ip] then
+			local c = by_mac[mac]
+			candidates[#candidates + 1] = { ip = ip, mac = mac, active = (c and c.active == true) }
+		end
+	end
+	table.sort(candidates, function(a, b)
+		if a.active ~= b.active then return a.active end
+		return a.ip < b.ip
+	end)
+
+	for _, cand in ipairs(candidates) do
+		if tracked_count >= MAX_TRACKED_IPS then break end
+		local ok_rx = cmd_ok(string.format("iptables %s-A %s ! -i br-lan -o br-lan -d %s", tflag, ACCT_CHAIN, cand.ip))
+		local ok_tx = cmd_ok(string.format("iptables %s-A %s -i br-lan ! -o br-lan -s %s", tflag, ACCT_CHAIN, cand.ip))
+		if ok_rx or ok_tx then
+			next_rule_ips[cand.ip] = cand.mac
+			next_prev_counters[cand.ip] = { 0, 0 }
+			tracked_count = tracked_count + 1
+		end
+	end
+
+	live.clients.engine = engine
+	live.clients.offloadDetected = offload_detected
+	live.clients.offloadType = offload_type
+	live.clients.offloadNote = offload_note
+	live.clients.ruleIps = next_rule_ips
+	live.clients.prevCounters = next_prev_counters
+	live.clients.pending = pending
+	live.clients.hourlyPending = h_pending
+	return tracked_count
+end
+
+local function read_quick_mem_percent()
+	local raw = read_file("/proc/meminfo") or ""
+	local total = tonumber(raw:match("MemTotal:%s*(%d+)")) or 0
+	if total <= 0 then return 0 end
+	local avail = tonumber(raw:match("MemAvailable:%s*(%d+)"))
+	if not avail then
+		local free = tonumber(raw:match("MemFree:%s*(%d+)")) or 0
+		local buffers = tonumber(raw:match("Buffers:%s*(%d+)")) or 0
+		local cached = tonumber(raw:match("Cached:%s*(%d+)")) or 0
+		avail = free + buffers + cached
+	end
+	local used = math.max(0, total - avail)
+	return math.floor(((used / total) * 100) + 0.5)
+end
+
+local function read_quick_temp_c()
+	local raw = trim(read_file("/sys/class/thermal/thermal_zone0/temp") or "")
+	local v = tonumber(raw)
+	if not v or v <= 0 then return nil end
+	if v > 1000 then v = v / 1000.0 end
+	return tonumber(string.format("%.1f", v))
+end
+
+-- Keep RAM telemetry ring-buffer alive in background when dashboard browser tab is closed
+local function append_telemetry_ring_sample(now_ts, rx_mbps, tx_mbps)
+	local hist = read_json(TELEMETRY_HISTORY_FILE)
+	if type(hist) ~= "table" then hist = {} end
+	local clean = {}
+	for _, pt in ipairs(hist) do
+		if type(pt) == "table" and type(pt.time) == "string" then
+			clean[#clean + 1] = pt
+		end
+	end
+	local last = clean[#clean]
+	if last and (now_ts - (tonumber(last.ts) or 0)) < 25 then
+		return
+	end
+	local temp_c = read_quick_temp_c() or (last and tonumber(last.temp)) or 0
+	local cpu_pct = (last and tonumber(last.cpu)) or 0
+	clean[#clean + 1] = {
+		time = os.date("%H:%M:%S", now_ts),
+		ts = now_ts,
+		cpu = cpu_pct,
+		temp = temp_c,
+		rxMbps = tonumber(string.format("%.2f", math.max(0, tonumber(rx_mbps) or 0))),
+		txMbps = tonumber(string.format("%.2f", math.max(0, tonumber(tx_mbps) or 0))),
+		memPercent = read_quick_mem_percent(),
+	}
+	while #clean > TELEMETRY_MAX_SAMPLES do
+		table.remove(clean, 1)
+	end
+	write_file_atomic(TELEMETRY_HISTORY_FILE, cjson.encode(clean))
+end
+
+-- Sample WAN + per-client counters into RAM, flushing to flash only when due or forced
+local function do_sample(force_flush)
+	local now_ts = os.time()
+	local today_str = os.date("%Y-%m-%d", now_ts)
+	local hour_str = os.date("%H", now_ts)
+	local now_str = os.date("%Y-%m-%d %H:%M:%S", now_ts)
+	local router_up = read_router_uptime()
+
+	local hist = load_history()
+	local live = load_live()
+	local prev_wan = live.wan or {}
+	local prev_date = prev_wan.date or ""
+	local day_rolled = (prev_date ~= "" and prev_date ~= today_str)
+
+	-- 1. Sample WAN counters
+	local wan = detect_wan_info()
+	if wan then
+		local prev_ts = tonumber(prev_wan.ts)
+		local dt = (prev_ts and now_ts > prev_ts) and (now_ts - prev_ts) or 300
+		local has_persisted = (#(hist.daily or {}) > 0)
+		local allow_cold = (prev_wan.rxRaw == nil) and has_persisted and (router_up > 0 and router_up <= 600) and (wan.rxRaw < MAX_U32 and wan.txRaw < MAX_U32)
+		local iface_reset = (prev_wan.dev ~= nil and prev_wan.dev ~= wan.dev)
+			or (prev_wan.ifindex ~= nil and prev_wan.ifindex > 0 and wan.ifindex > 0 and prev_wan.ifindex ~= wan.ifindex)
+			or (prev_wan.routerUptime ~= nil and router_up + 5 < tonumber(prev_wan.routerUptime))
+			or (prev_wan.wanUptime ~= nil and wan.wanUptime > 0 and wan.wanUptime + 5 < tonumber(prev_wan.wanUptime))
+
+		local drx = compute_counter_delta(prev_wan.rxRaw, wan.rxRaw, dt, iface_reset, allow_cold)
+		local dtx = compute_counter_delta(prev_wan.txRaw, wan.txRaw, dt, iface_reset, allow_cold)
+
+		if prev_ts and dt > 0 and dt <= 900 then
+			append_telemetry_ring_sample(now_ts, (drx * 8.0) / (dt * 1000000.0), (dtx * 8.0) / (dt * 1000000.0))
+		end
+
+		live.wanPending = live.wanPending or {}
+		local wp = live.wanPending[today_str] or { 0, 0 }
+		wp[1] = math.floor((tonumber(wp[1]) or 0) + drx)
+		wp[2] = math.floor((tonumber(wp[2]) or 0) + dtx)
+		live.wanPending[today_str] = wp
+
+		live.wanHourlyPending = live.wanHourlyPending or {}
+		live.wanHourlyPending[today_str] = live.wanHourlyPending[today_str] or {}
+		local whp = live.wanHourlyPending[today_str][hour_str] or { 0, 0 }
+		whp[1] = math.floor((tonumber(whp[1]) or 0) + drx)
+		whp[2] = math.floor((tonumber(whp[2]) or 0) + dtx)
+		live.wanHourlyPending[today_str][hour_str] = whp
+
+		live.wan = {
+			dev = wan.dev,
+			ifindex = wan.ifindex,
+			rxRaw = wan.rxRaw,
+			txRaw = wan.txRaw,
+			wanUptime = wan.wanUptime,
+			routerUptime = router_up,
+			ts = now_ts,
+			date = today_str,
+		}
+		hist.wanDevice = wan.dev
+	else
+		live.wan.ts = now_ts
+		live.wan.date = today_str
+		live.wan.routerUptime = router_up
+	end
+
+	-- 2. Sample per-client counters
+	local by_mac, ip_to_mac = discover_lan_clients()
+	local tracked_count = sample_and_sync_clients(live, today_str, hour_str, by_mac, ip_to_mac)
+
+	live.lastSampleTs = now_ts
+	live.updatedAt = now_str
+	live.trackedClients = tracked_count
+
+	-- 3. Decide whether to flush RAM pending deltas to /overlay flash
+	local last_flush = math.max(tonumber(live.lastFlushTs) or 0, tonumber(hist.lastFlushedTs) or 0)
+	local due_flush = force_flush or day_rolled or (last_flush == 0) or ((now_ts - last_flush) >= FLUSH_INTERVAL_SEC)
+
+	if due_flush then
+		apply_pending_to_history(hist, live, today_str)
+		hist.updatedAt = now_str
+		hist.lastFlushedTs = now_ts
+		os.execute("mkdir -p /etc/dashboard")
+		if write_file_atomic(HISTORY_FILE, fix_empty_arrays(cjson.encode(hist))) then
+			live.wanPending = {}
+			live.wanHourlyPending = {}
+			live.clients.pending = {}
+			live.clients.hourlyPending = {}
+			live.lastFlushTs = now_ts
+		end
+	end
+
+	write_file_atomic(LIVE_FILE, cjson.encode(live))
+	return hist, live, by_mac
+end
+
+-- Build aggregated ClientTrafficEntry array for a { [mac] = { rx, tx } } map
+local function build_client_entries(mac_map, live_by_mac, device_meta, known_devices)
+	local total_all = 0
+	for _, pair in pairs(mac_map or {}) do
+		if type(pair) == "table" then
+			total_all = total_all + math.floor(tonumber(pair[1]) or 0) + math.floor(tonumber(pair[2]) or 0)
+		end
+	end
+
+	local list = {}
+	for mac, pair in pairs(mac_map or {}) do
+		if type(pair) == "table" then
+			local rx = math.floor(tonumber(pair[1]) or 0)
+			local tx = math.floor(tonumber(pair[2]) or 0)
+			local tot = rx + tx
+			if tot > 0 then
+				local live_c = live_by_mac[mac]
+				local meta = type(device_meta) == "table" and type(device_meta[mac]) == "table" and device_meta[mac] or nil
+				local kn = type(known_devices) == "table" and type(known_devices[mac]) == "table" and known_devices[mac] or nil
+
+				local hostname = (live_c and live_c.hostname ~= "" and live_c.hostname)
+					or (kn and type(kn.hostname) == "string" and kn.hostname ~= "" and kn.hostname)
+					or (live_c and live_c.ip ~= "" and live_c.ip)
+					or (kn and type(kn.ip) == "string" and kn.ip ~= "" and kn.ip)
+					or mac
+				local ip = (live_c and live_c.ip ~= "" and live_c.ip)
+					or (kn and type(kn.ip) == "string" and kn.ip)
+					or ""
+				local alias = (meta and type(meta.alias) == "string" and meta.alias ~= "") and meta.alias or nil
+				local icon = (meta and type(meta.icon) == "string" and ALLOWED_DEVICE_ICONS[meta.icon]) and meta.icon or nil
+
+				local share = (total_all > 0) and (math.floor(((tot * 1000) / total_all) + 0.5) / 10) or 0
+				list[#list + 1] = {
+					mac = mac,
+					hostname = hostname,
+					alias = alias,
+					icon = icon,
+					ip = ip,
+					active = (live_c and live_c.active == true) or false,
+					trusted = (kn ~= nil),
+					connectionType = live_c and live_c.connectionType or nil,
+					band = live_c and live_c.band or nil,
+					port = live_c and live_c.port or nil,
+					rxBytes = rx,
+					txBytes = tx,
+					totalBytes = tot,
+					sharePercent = share,
+				}
+			end
+		end
+	end
+
+	table.sort(list, function(a, b)
+		if a.totalBytes ~= b.totalBytes then return a.totalBytes > b.totalBytes end
+		return a.mac < b.mac
+	end)
+	return list
+end
+
+local function compute_summary(merged_hist, today_str)
+	local quota = sanitize_quota(nil, merged_hist.quota)
+	local cycle = compute_billing_cycle(today_str, quota.resetDay)
+
+	local today_rx, today_tx = 0, 0
+	local cycle_rx, cycle_tx = 0, 0
+
+	for _, d in ipairs(merged_hist.daily or {}) do
+		if type(d) == "table" and type(d.date) == "string" then
+			local rx = math.floor(tonumber(d.rxBytes) or 0)
+			local tx = math.floor(tonumber(d.txBytes) or 0)
+			if d.date == today_str then
+				today_rx = rx
+				today_tx = tx
+			end
+			if d.date >= cycle.cycleStart and d.date <= cycle.cycleEnd then
+				cycle_rx = cycle_rx + rx
+				cycle_tx = cycle_tx + tx
+			end
+		end
+	end
+
+	local cycle_total = cycle_rx + cycle_tx
+	local daily_avg = math.floor((cycle_total / math.max(1, cycle.daysElapsed)) + 0.5)
+	local projected = math.floor(daily_avg * cycle.totalDays)
+	local limit_bytes = (quota.monthlyLimitGb or 1000) * 1073741824.0
+	local quota_pct = (limit_bytes > 0) and (math.floor(((cycle_total * 1000.0) / limit_bytes) + 0.5) / 10) or 0
+
+	return {
+		cycleStart = cycle.cycleStart,
+		cycleEnd = cycle.cycleEnd,
+		daysElapsed = cycle.daysElapsed,
+		totalDays = cycle.totalDays,
+		todayRxBytes = today_rx,
+		todayTxBytes = today_tx,
+		todayTotalBytes = today_rx + today_tx,
+		cycleRxBytes = cycle_rx,
+		cycleTxBytes = cycle_tx,
+		cycleTotalBytes = cycle_total,
+		dailyAvgBytes = daily_avg,
+		projectedBytes = projected,
+		quotaPercent = quota_pct,
+	}
+end
+
+-- Pad daily array (at least 30 days, preserving up to MAX_DAILY_WAN_ENTRIES),
+-- monthly array (at least 12 months, preserving all stored months up to MAX_MONTHLY_WAN_ENTRIES),
+-- and hourly map (24 padded hour slots per stored date up to MAX_HOURLY_WAN_DAYS).
+local function build_padded_series(merged_hist, today_str)
+	local daily_by_date = {}
+	local earliest_daily = shift_date(today_str, -29)
+	for _, d in ipairs(merged_hist.daily or {}) do
+		if type(d) == "table" and type(d.date) == "string" and parse_date(d.date) then
+			daily_by_date[d.date] = {
+				date = d.date,
+				rxBytes = math.floor(tonumber(d.rxBytes) or 0),
+				txBytes = math.floor(tonumber(d.txBytes) or 0),
+			}
+			if d.date < earliest_daily then earliest_daily = d.date end
+		end
+	end
+
+	local daily_series = {}
+	local start_ts = date_to_noon_ts(earliest_daily)
+	local end_ts = date_to_noon_ts(today_str)
+	local span_days = math.min(MAX_DAILY_WAN_ENTRIES - 1, math.max(29, math.floor((end_ts - start_ts) / 86400 + 0.5)))
+	for i = span_days, 0, -1 do
+		local ds = shift_date(today_str, -i)
+		daily_series[#daily_series + 1] = daily_by_date[ds] or { date = ds, rxBytes = 0, txBytes = 0 }
+	end
+
+	local monthly_by_m = {}
+	local cur_month = today_str:sub(1, 7)
+	local earliest_month = shift_month(cur_month, -11)
+	for _, m in ipairs(merged_hist.monthly or {}) do
+		if type(m) == "table" and type(m.month) == "string" and m.month:match("^%d%d%d%d%-%d%d$") then
+			monthly_by_m[m.month] = {
+				month = m.month,
+				rxBytes = math.floor(tonumber(m.rxBytes) or 0),
+				txBytes = math.floor(tonumber(m.txBytes) or 0),
+			}
+			if m.month < earliest_month then earliest_month = m.month end
+		end
+	end
+
+	local monthly_series = {}
+	local ey, em = earliest_month:match("^(%d%d%d%d)%-(%d%d)$")
+	local cy, cm = cur_month:match("^(%d%d%d%d)%-(%d%d)$")
+	local span_months = math.min(MAX_MONTHLY_WAN_ENTRIES - 1, math.max(11, ((tonumber(cy) - tonumber(ey)) * 12) + (tonumber(cm) - tonumber(em))))
+	for i = span_months, 0, -1 do
+		local ms = shift_month(cur_month, -i)
+		monthly_series[#monthly_series + 1] = monthly_by_m[ms] or { month = ms, rxBytes = 0, txBytes = 0 }
+	end
+
+	local hourly_by_date = {}
+	for i = MAX_HOURLY_WAN_DAYS - 1, 0, -1 do
+		local ds = shift_date(today_str, -i)
+		local src = merged_hist.hourly and merged_hist.hourly[ds]
+		if src or ds == today_str then
+			local pts = {}
+			for h = 0, 23 do
+				local hk = string.format("%02d", h)
+				local pair = type(src) == "table" and src[hk] or nil
+				pts[#pts + 1] = {
+					hour = hk,
+					rxBytes = type(pair) == "table" and math.floor(tonumber(pair[1]) or 0) or 0,
+					txBytes = type(pair) == "table" and math.floor(tonumber(pair[2]) or 0) or 0,
+				}
+			end
+			hourly_by_date[ds] = pts
+		end
+	end
+
+	return daily_series, monthly_series, hourly_by_date
+end
+
+local function build_client_directory(merged_hist, live_by_mac, device_meta, known_devices)
+	local all_macs = {}
+	for mac in pairs(live_by_mac or {}) do all_macs[mac] = true end
+	for _, map in pairs(merged_hist.clientsDaily or {}) do
+		if type(map) == "table" then
+			for mac in pairs(map) do all_macs[mac] = true end
+		end
+	end
+	for _, map in pairs(merged_hist.clientsMonthly or {}) do
+		if type(map) == "table" then
+			for mac in pairs(map) do all_macs[mac] = true end
+		end
+	end
+	for _, hr_map in pairs(merged_hist.clientsHourly or {}) do
+		if type(hr_map) == "table" then
+			for _, map in pairs(hr_map) do
+				if type(map) == "table" then
+					for mac in pairs(map) do all_macs[mac] = true end
+				end
+			end
+		end
+	end
+
+	local dir = {}
+	for mac in pairs(all_macs) do
+		local live_c = live_by_mac[mac]
+		local meta = type(device_meta) == "table" and type(device_meta[mac]) == "table" and device_meta[mac] or nil
+		local kn = type(known_devices) == "table" and type(known_devices[mac]) == "table" and known_devices[mac] or nil
+		local hostname = (live_c and live_c.hostname ~= "" and live_c.hostname)
+			or (kn and type(kn.hostname) == "string" and kn.hostname ~= "" and kn.hostname)
+			or (live_c and live_c.ip ~= "" and live_c.ip)
+			or (kn and type(kn.ip) == "string" and kn.ip ~= "" and kn.ip)
+			or mac
+		local ip = (live_c and live_c.ip ~= "" and live_c.ip)
+			or (kn and type(kn.ip) == "string" and kn.ip)
+			or ""
+		local alias = (meta and type(meta.alias) == "string" and meta.alias ~= "") and meta.alias or nil
+		local icon = (meta and type(meta.icon) == "string" and ALLOWED_DEVICE_ICONS[meta.icon]) and meta.icon or nil
+		dir[mac] = {
+			mac = mac,
+			hostname = hostname,
+			alias = alias,
+			icon = icon,
+			ip = ip,
+			active = (live_c and live_c.active == true) or false,
+			trusted = (kn ~= nil),
+			connectionType = live_c and live_c.connectionType or nil,
+			band = live_c and live_c.band or nil,
+			port = live_c and live_c.port or nil,
+		}
+	end
+	return dir
+end
+
+local function build_dump_payload(hist, live, live_by_mac)
+	local now_ts = os.time()
+	local today_str = os.date("%Y-%m-%d", now_ts)
+	local cur_month = today_str:sub(1, 7)
+	local weekly_start = shift_date(today_str, -6)
+
+	-- Merge persisted history + RAM pending deltas in memory without writing to flash
+	local merged = apply_pending_to_history(hist, live, today_str)
+	local summary = compute_summary(merged, today_str)
+	local daily_series, monthly_series, hourly_by_date = build_padded_series(merged, today_str)
+
+	-- Aggregate per-client Daily (today), Weekly (rolling last 7 days inclusive), Monthly (current month)
+	local c_daily_today = (merged.clientsDaily and merged.clientsDaily[today_str]) or {}
+
+	local c_weekly_map = {}
+	for i = 0, 6 do
+		local ds = shift_date(today_str, -i)
+		local bucket = merged.clientsDaily and merged.clientsDaily[ds]
+		if type(bucket) == "table" then
+			for mac, pair in pairs(bucket) do
+				if type(pair) == "table" then
+					local cur = c_weekly_map[mac] or { 0, 0 }
+					cur[1] = cur[1] + math.floor(tonumber(pair[1]) or 0)
+					cur[2] = cur[2] + math.floor(tonumber(pair[2]) or 0)
+					c_weekly_map[mac] = cur
+				end
+			end
+		end
+	end
+
+	local c_monthly_cur = (merged.clientsMonthly and merged.clientsMonthly[cur_month]) or {}
+
+	local device_meta = read_json(DEVICE_META_FILE)
+	local known_devices = read_json(KNOWN_DEVICES_FILE)
+	local client_dir = build_client_directory(merged, live_by_mac, device_meta, known_devices)
+
+	local last_flush_ts = math.max(tonumber(hist.lastFlushedTs) or 0, tonumber(live.lastFlushTs) or 0)
+	local last_flush_str = last_flush_ts > 0 and os.date("%Y-%m-%d %H:%M:%S", last_flush_ts) or ""
+
+	return {
+		source = "live",
+		wanDevice = (live.wan and live.wan.dev) or hist.wanDevice or "pppoe-wan",
+		updatedAt = live.updatedAt or hist.updatedAt or os.date("%Y-%m-%d %H:%M:%S", now_ts),
+		lastFlushedAt = last_flush_str,
+		quota = sanitize_quota(nil, merged.quota),
+		summary = summary,
+		hourlyByDate = hourly_by_date,
+		daily = daily_series,
+		monthly = monthly_series,
+		clients = {
+			daily = build_client_entries(c_daily_today, live_by_mac, device_meta, known_devices),
+			weekly = build_client_entries(c_weekly_map, live_by_mac, device_meta, known_devices),
+			monthly = build_client_entries(c_monthly_cur, live_by_mac, device_meta, known_devices),
+		},
+		clientDirectory = client_dir,
+		clientsHourly = merged.clientsHourly or {},
+		clientsByDate = merged.clientsDaily or {},
+		clientsByMonth = merged.clientsMonthly or {},
+		clientAccounting = {
+			engine = (live.clients and live.clients.engine) or "none",
+			offloadDetected = (live.clients and live.clients.offloadDetected == true) or false,
+			offloadType = (live.clients and live.clients.offloadType) or "none",
+			offloadNote = (live.clients and live.clients.offloadNote) or nil,
+			trackedClients = tonumber(live.trackedClients) or 0,
+			dailyDate = today_str,
+			weeklyRange = { start = weekly_start, ["end"] = today_str },
+			monthlyMonth = cur_month,
+		},
+	}
+end
+
+-- Export pure helpers when loaded by automated test harness
+if _G.__DASH_TRAFFIC_TEST_EXPORT then
+	return {
+		compute_counter_delta = compute_counter_delta,
+		compute_billing_cycle = compute_billing_cycle,
+		shift_date = shift_date,
+		shift_month = shift_month,
+		parse_iptables_counters = parse_iptables_counters,
+		apply_pending_to_history = apply_pending_to_history,
+		compute_summary = compute_summary,
+		build_client_entries = build_client_entries,
+		sanitize_quota = sanitize_quota,
+		prune_client_bucket = prune_client_bucket,
+	}
+end
+
+local cmd = arg[1] or "sample"
+local locked = acquire_lock()
+
+local ok_run, err_run = pcall(function()
+	if cmd == "init" or cmd == "sync-rules" or cmd == "sample" then
+		do_sample(false)
+		if cmd == "init" or cmd == "sync-rules" then
+			print('{"ok":true}')
+		end
+	elseif cmd == "flush" then
+		do_sample(true)
+		print('{"ok":true,"flushed":true}')
+	elseif cmd == "dump" then
+		local hist, live, by_mac = do_sample(false)
+		local payload = build_dump_payload(hist, live, by_mac)
+		print(fix_empty_arrays(cjson.encode(payload)))
+	elseif cmd == "fup-status" then
+		local hist, live = do_sample(false)
+		local today_str = os.date("%Y-%m-%d")
+		local merged = apply_pending_to_history(hist, live, today_str)
+		local summary = compute_summary(merged, today_str)
+		local q = sanitize_quota(nil, merged.quota)
+		local crossed = q.enabled and q.alertEnabled and (summary.quotaPercent >= q.warnPercent)
+		local already = (q.lastAlertCycle == summary.cycleStart)
+		print(cjson.encode({
+			enabled = q.enabled,
+			alertEnabled = q.alertEnabled,
+			crossed = crossed,
+			alreadyAlerted = already,
+			shouldAlert = (crossed and not already),
+			cycleStart = summary.cycleStart,
+			cycleEnd = summary.cycleEnd,
+			usedGb = string.format("%.2f", summary.cycleTotalBytes / 1073741824.0),
+			limitGb = string.format("%.0f", q.monthlyLimitGb),
+			percent = string.format("%.1f", summary.quotaPercent),
+			warnPercent = tostring(q.warnPercent),
+			projectedGb = string.format("%.1f", summary.projectedBytes / 1073741824.0),
+		}))
+	elseif cmd == "mark-fup-alerted" then
+		local cycle_start = trim(arg[2] or "")
+		if cycle_start ~= "" then
+			local hist = load_history()
+			hist.quota.lastAlertCycle = cycle_start
+			os.execute("mkdir -p /etc/dashboard")
+			write_file_atomic(HISTORY_FILE, fix_empty_arrays(cjson.encode(hist)))
+		end
+		print('{"ok":true}')
+	elseif cmd == "save-quota" then
+		local raw_body = io.stdin:read("*a") or ""
+		local ok_p, parsed = pcall(cjson.decode, raw_body)
+		if not ok_p or type(parsed) ~= "table" then
+			print('{"ok":false,"error":"Invalid quota JSON payload"}')
+			return
+		end
+		local hist = do_sample(true)
+		hist.quota = sanitize_quota(parsed, hist.quota)
+		os.execute("mkdir -p /etc/dashboard")
+		write_file_atomic(HISTORY_FILE, fix_empty_arrays(cjson.encode(hist)))
+		print(cjson.encode({ ok = true, quota = hist.quota }))
+	elseif cmd == "reset" then
+		local scope = arg[2] or "all"
+		if scope ~= "all" and scope ~= "wan" and scope ~= "clients" then
+			scope = "all"
+		end
+		local hist = load_history()
+		local live = load_live()
+		local now_ts = os.time()
+		local today_str = os.date("%Y-%m-%d", now_ts)
+		local now_str = os.date("%Y-%m-%d %H:%M:%S", now_ts)
+
+		if scope == "all" or scope == "wan" then
+			hist.hourly = { [today_str] = {} }
+			hist.daily = { { date = today_str, rxBytes = 0, txBytes = 0 } }
+			hist.monthly = { { month = today_str:sub(1, 7), rxBytes = 0, txBytes = 0 } }
+			hist.quota.lastAlertCycle = ""
+			live.wanPending = {}
+			live.wanHourlyPending = {}
+			local wan = detect_wan_info()
+			if wan then
+				live.wan = {
+					dev = wan.dev,
+					ifindex = wan.ifindex,
+					rxRaw = wan.rxRaw,
+					txRaw = wan.txRaw,
+					wanUptime = wan.wanUptime,
+					routerUptime = read_router_uptime(),
+					ts = now_ts,
+					date = today_str,
+				}
+			end
+		end
+
+		if scope == "all" or scope == "clients" then
+			hist.clientsHourly = {}
+			hist.clientsDaily = {}
+			hist.clientsMonthly = {}
+			live.clients.pending = {}
+			live.clients.hourlyPending = {}
+			local prev_tbl = (live.clients.engine == "iptables-filter") and "filter" or "mangle"
+			local tbl = ensure_acct_chain(prev_tbl)
+			if tbl then
+				live.clients.prevCounters = read_acct_counters(tbl)
+			else
+				live.clients.prevCounters = {}
+			end
+		end
+
+		hist.updatedAt = now_str
+		hist.lastFlushedTs = now_ts
+		live.lastFlushTs = now_ts
+		live.updatedAt = now_str
+		os.execute("mkdir -p /etc/dashboard")
+		write_file_atomic(HISTORY_FILE, fix_empty_arrays(cjson.encode(hist)))
+		write_file_atomic(LIVE_FILE, cjson.encode(live))
+		print(cjson.encode({ ok = true, scope = scope }))
+	else
+		io.stderr:write("Usage: dashboard-traffic-collector {init|sync-rules|sample|flush|dump|fup-status|mark-fup-alerted|save-quota|reset}\n")
+		os.exit(1)
+	end
+end)
+
+if locked then release_lock() end
+if not ok_run then
+	io.stderr:write("dashboard-traffic-collector error: " .. tostring(err_run) .. "\n")
+	os.exit(1)
+end

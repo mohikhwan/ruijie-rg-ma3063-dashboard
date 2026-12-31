@@ -71,6 +71,8 @@ const TARGET_LABEL: Record<NavSection, string> = {
   cameras: 'IP Cameras',
   network: 'Network',
   wifi: 'Wi-Fi & Guest',
+  clients: 'Clients',
+  parental: 'Parental',
   system: 'System',
   notifications: 'Notifications',
   settings: 'Settings',

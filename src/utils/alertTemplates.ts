@@ -24,7 +24,7 @@ export interface AlertTemplateDefinition {
 }
 
 export const ALERT_TEMPLATE_CATEGORIES: { id: AlertTemplateCategory | 'all'; label: string }[] = [
-  { id: 'all', label: 'All (17)' },
+  { id: 'all', label: 'All (18)' },
   { id: 'system', label: 'System & Thermal' },
   { id: 'servers', label: 'Mini Servers' },
   { id: 'cameras', label: 'IP Cameras' },
@@ -196,6 +196,28 @@ export const ALERT_TEMPLATE_DEFINITIONS: AlertTemplateDefinition[] = [
     variables: ['avg_ms', 'jitter_ms', 'loss', 'downtime'],
   },
   {
+    key: 'wan_fup_warning',
+    title: 'ISP FUP Quota Warning',
+    description: 'Sent once per billing cycle when WAN usage crosses the configured FUP warning threshold',
+    category: 'wan',
+    kind: 'alert',
+    defaultEnabled: true,
+    defaultBody:
+      '🟠 📊 <b>ISP FUP Quota Warning</b>\n• Usage: <code>{{used_gb}} GB / {{limit_gb}} GB</code> (<code>{{percent}}%</code>)\n• Cycle: {{cycle_start}} → {{cycle_end}}\n• Projected: <code>{{projected_gb}} GB</code>',
+    variables: [
+      'used_gb',
+      'limit_gb',
+      'percent',
+      'threshold',
+      'cycle_start',
+      'cycle_end',
+      'projected_gb',
+      'router_name',
+      'time',
+      'date',
+    ],
+  },
+  {
     key: 'unknown_device_joined',
     title: 'New / Unknown Device Joined',
     description: 'Triggered when an untrusted MAC connects to LAN or Wi-Fi',
@@ -249,6 +271,12 @@ export const PREVIEW_MOCK_VARS: Record<string, string> = {
   avg_ms: '142.5',
   jitter_ms: '28.3',
   loss: '25',
+  used_gb: '842.6',
+  limit_gb: '1000',
+  percent: '84.3',
+  cycle_start: '2026-12-01',
+  cycle_end: '2026-12-31',
+  projected_gb: '1085.4',
 }
 
 export function buildDefaultTemplates(): Record<AlertTemplateKey, AlertTemplateConfig> {

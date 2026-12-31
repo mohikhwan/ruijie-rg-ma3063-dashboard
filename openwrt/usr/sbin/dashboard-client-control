@@ -7,9 +7,11 @@ local cjson = require("cjson")
 local ok_ubus, ubus = pcall(require, "ubus")
 
 local POLICIES_FILE = "/etc/dashboard/client-policies.json"
+local PARENTAL_FILE = "/etc/dashboard/parental.json"
 local STATUS_FILE = "/tmp/dashboard-client-control-status.json"
 local CHAIN_BLK_FWD = "DASH_CLIENT_BLK_FWD"
 local CHAIN_BLK_IN = "DASH_CLIENT_BLK_IN"
+local CHAIN_PARENTAL_FWD = "DASH_CLIENT_PARENTAL_FWD"
 local CHAIN_LIM_FWD = "DASH_CLIENT_LIM_FWD"
 local CHAIN_MANGLE_PRE = "DASH_CLIENT_MARK"
 local CHAIN_MANGLE_POST = "DASH_CLIENT_MARK_OUT"
@@ -168,12 +170,14 @@ local function flush_iptables_chains()
 	-- Remove existing jump hooks cleanly before flushing custom chains
 	while cmd_ok("iptables -D FORWARD -j " .. CHAIN_BLK_FWD) do end
 	while cmd_ok("iptables -D INPUT -j " .. CHAIN_BLK_IN) do end
+	while cmd_ok("iptables -D FORWARD -j " .. CHAIN_PARENTAL_FWD) do end
 	while cmd_ok("iptables -D FORWARD -j " .. CHAIN_LIM_FWD) do end
 	while cmd_ok("iptables -t mangle -D PREROUTING -j " .. CHAIN_MANGLE_PRE) do end
 	while cmd_ok("iptables -t mangle -D POSTROUTING -j " .. CHAIN_MANGLE_POST) do end
 
 	os.execute("iptables -F " .. CHAIN_BLK_FWD .. " >/dev/null 2>&1; iptables -X " .. CHAIN_BLK_FWD .. " >/dev/null 2>&1")
 	os.execute("iptables -F " .. CHAIN_BLK_IN .. " >/dev/null 2>&1; iptables -X " .. CHAIN_BLK_IN .. " >/dev/null 2>&1")
+	os.execute("iptables -F " .. CHAIN_PARENTAL_FWD .. " >/dev/null 2>&1; iptables -X " .. CHAIN_PARENTAL_FWD .. " >/dev/null 2>&1")
 	os.execute("iptables -F " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1; iptables -X " .. CHAIN_LIM_FWD .. " >/dev/null 2>&1")
 	os.execute("iptables -t mangle -F " .. CHAIN_MANGLE_PRE .. " >/dev/null 2>&1; iptables -t mangle -X " .. CHAIN_MANGLE_PRE .. " >/dev/null 2>&1")
 	os.execute("iptables -t mangle -F " .. CHAIN_MANGLE_POST .. " >/dev/null 2>&1; iptables -t mangle -X " .. CHAIN_MANGLE_POST .. " >/dev/null 2>&1")
@@ -526,6 +530,71 @@ local function guest_cap_active()
 		and (tonumber(trim(read_file("/sys/class/net/ath01/flags") or "")) or 0) % 2 == 1
 end
 
+local function parse_hhmm_min(s)
+	if type(s) ~= "string" then return nil end
+	local h, m = s:match("^(%d%d?):(%d%d)$")
+	h, m = tonumber(h), tonumber(m)
+	if not h or not m or h < 0 or h > 23 or m < 0 or m > 59 then return nil end
+	return h * 60 + m
+end
+
+local function day_in_list(day, days)
+	if type(days) ~= "table" or #days == 0 then return true end
+	for _, d in ipairs(days) do
+		if tonumber(d) == day then return true end
+	end
+	return false
+end
+
+local function is_parental_rule_active(rule, now_ts, now_min, now_wday)
+	if type(rule) ~= "table" or rule.enabled ~= true then return false end
+	local override_until = tonumber(rule.overrideUntil) or 0
+	if override_until > now_ts then return false end
+	local s_min = parse_hhmm_min(rule.startTime)
+	local e_min = parse_hhmm_min(rule.endTime)
+	if not s_min or not e_min or s_min == e_min then return false end
+	if s_min < e_min then
+		return (now_min >= s_min and now_min < e_min) and day_in_list(now_wday, rule.days)
+	else
+		-- Overnight window (e.g., 21:30 -> 06:30)
+		if now_min >= s_min then
+			return day_in_list(now_wday, rule.days)
+		elseif now_min < e_min then
+			local prev_day = (now_wday + 6) % 7
+			return day_in_list(prev_day, rule.days)
+		end
+		return false
+	end
+end
+
+local function collect_active_parental_blocks(mac_ips)
+	local parental = read_json(PARENTAL_FILE)
+	if type(parental) ~= "table" or type(parental.clientSchedules) ~= "table" then
+		return {}, {}
+	end
+	local now_ts = os.time()
+	local now_h = tonumber(run_cmd('date "+%H"')) or 0
+	local now_m = tonumber(run_cmd('date "+%M"')) or 0
+	local now_wday = tonumber(run_cmd('date "+%w"')) or 0
+	local now_min = now_h * 60 + now_m
+
+	local seen = {}
+	local list = {}
+	local ips_all = {}
+	for _, rule in ipairs(parental.clientSchedules) do
+		local mac = normalize_mac(rule.mac)
+		if mac and not seen[mac] and is_parental_rule_active(rule, now_ts, now_min, now_wday) then
+			seen[mac] = true
+			local ips = mac_ips[mac] or {}
+			list[#list + 1] = { mac = mac, ips = ips }
+			for _, ip in ipairs(ips) do
+				ips_all[#ips_all + 1] = ip
+			end
+		end
+	end
+	return list, ips_all
+end
+
 local function apply_policies()
 	local wan_dev = detect_wan_l3_device()
 	flush_iptables_chains()
@@ -534,6 +603,7 @@ local function apply_policies()
 	local policies = read_json(POLICIES_FILE)
 	if type(policies) ~= "table" then policies = {} end
 	local mac_ips = build_mac_to_ips()
+	local parental_blocked_list, parental_ips = collect_active_parental_blocks(mac_ips)
 
 	local blocked_list = {}
 	local limited_list = {}
@@ -619,6 +689,28 @@ local function apply_policies()
 		end
 	end
 
+	-- 1b. Apply active per-client parental bedtime/study schedules in isolated chain
+	-- Kept strictly separate from manual blocks so lifting a schedule never clears a manual block.
+	local parental_macs = {}
+	if #parental_blocked_list > 0 then
+		os.execute("iptables -N " .. CHAIN_PARENTAL_FWD .. " >/dev/null 2>&1")
+		for _, pb in ipairs(parental_blocked_list) do
+			parental_macs[#parental_macs + 1] = pb.mac
+			os.execute(string.format(
+				"iptables -A %s -m mac --mac-source %s -j REJECT --reject-with icmp-admin-prohibited >/dev/null 2>&1",
+				CHAIN_PARENTAL_FWD, pb.mac
+			))
+			for _, ip in ipairs(pb.ips) do
+				os.execute(string.format(
+					"iptables -A %s -d %s -j DROP >/dev/null 2>&1",
+					CHAIN_PARENTAL_FWD, ip
+				))
+			end
+			drop_conntrack_for_ips(pb.ips)
+		end
+		os.execute("iptables -I FORWARD 1 -j " .. CHAIN_PARENTAL_FWD .. " >/dev/null 2>&1")
+	end
+
 	-- 2. Apply per-client bandwidth limits (tc HTB u32/fw primary, Kernel 4.4 iptables pps/limit fallback)
 	local engine = "none"
 	local applied_rules = 0
@@ -635,8 +727,11 @@ local function apply_policies()
 		end
 	end
 
-	-- 3. Pause Qualcomm ECM/SFE fast-path offload when limits or blocks are active so traffic hits tc/iptables
-	local fastpath_mode = manage_fastpath_offload((#limited_list > 0 or #blocked_list > 0 or guest_cap_active()), limited_ips)
+	-- 3. Pause Qualcomm ECM/SFE fast-path offload when limits, manual blocks, active parental schedules or a guest speed cap apply
+	local flush_ips = {}
+	for _, ip in ipairs(limited_ips) do flush_ips[#flush_ips + 1] = ip end
+	for _, ip in ipairs(parental_ips) do flush_ips[#flush_ips + 1] = ip end
+	local fastpath_mode = manage_fastpath_offload((#limited_list > 0 or #blocked_list > 0 or #parental_blocked_list > 0 or guest_cap_active()), flush_ips)
 
 	local status = {
 		shaperEngine = engine,
@@ -644,14 +739,16 @@ local function apply_policies()
 		fastPathMode = fastpath_mode,
 		appliedRules = applied_rules,
 		blockedCount = #blocked_list,
+		scheduledBlockedCount = #parental_blocked_list,
+		scheduledBlockedMacs = parental_macs,
 		limitedCount = #limited_list,
 		appliedAt = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
 	}
 	write_file(STATUS_FILE, cjson.encode(status))
 	os.execute("logger -t dashboard-client-control " .. shell_quote(
 		string.format(
-			"Applied policies: %d blocked, %d rate-limited (engine=%s, rules=%d, fastpath=%s, wan=%s)",
-			#blocked_list, #limited_list, engine, applied_rules, fastpath_mode, wan_dev
+			"Applied policies: %d manual-blocked, %d schedule-blocked, %d rate-limited (engine=%s, rules=%d, fastpath=%s, wan=%s)",
+			#blocked_list, #parental_blocked_list, #limited_list, engine, applied_rules, fastpath_mode, wan_dev
 		)
 	) .. " 2>/dev/null")
 	return status

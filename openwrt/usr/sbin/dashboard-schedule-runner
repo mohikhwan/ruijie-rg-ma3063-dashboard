@@ -6,9 +6,29 @@ local cjson = require("cjson")
 pcall(function() cjson.encode_empty_table_as_object(false) end)
 
 local SCHEDULES_FILE = "/etc/dashboard/schedules.json"
+local PARENTAL_FILE = os.getenv("DASH_PARENTAL_FILE") or "/etc/dashboard/parental.json"
+local PARENTAL_ACTIVE_FILE = os.getenv("DASH_PARENTAL_ACTIVE_FILE") or "/tmp/dashboard-parental-active.json"
+local DNSMASQ_DIR = "/tmp/dnsmasq.d"
+local DNSMASQ_BLOCKLIST_FILE = DNSMASQ_DIR .. "/dashboard-blocklist.conf"
+local CLIENT_CONTROL_BIN = "/usr/sbin/dashboard-client-control"
 local LED_STATE_FILE = "/tmp/dashboard-led-state.json"
 local WIFI_STATE_FILE = "/tmp/dashboard-wifi-sleep.json"
 local MIN_REBOOT_UPTIME_SEC = 300
+
+local PARENTAL_CATEGORIES = {
+	social_video = {
+		"tiktok.com", "tiktokv.com", "tiktokcdn.com", "musical.ly", "douyin.com",
+	},
+	gaming_portals = {
+		"roblox.com", "rbxcdn.com", "epicgames.com", "steampowered.com", "steamcommunity.com",
+	},
+	streaming = {
+		"netflix.com", "twitch.tv", "disneyplus.com",
+	},
+	adult_safe = {
+		"pornhub.com", "xvideos.com", "xnxx.com", "redtube.com", "xhamster.com", "onlyfans.com",
+	},
+}
 
 local function trim(s)
 	if not s then return "" end
@@ -301,6 +321,179 @@ local function day_in_list(day, days)
 	return false
 end
 
+local function normalize_mac(raw)
+	if type(raw) ~= "string" then return nil end
+	local clean = string.upper((raw:gsub("[:%-]", "")))
+	if not clean:match("^[0-9A-F]+$") or #clean ~= 12 then return nil end
+	return string.format(
+		"%s:%s:%s:%s:%s:%s",
+		clean:sub(1, 2), clean:sub(3, 4), clean:sub(5, 6),
+		clean:sub(7, 8), clean:sub(9, 10), clean:sub(11, 12)
+	)
+end
+
+local function sanitize_domain(raw)
+	if type(raw) ~= "string" then return nil end
+	local d = string.lower(trim(raw))
+	d = d:gsub("^https?://", "")
+	d = d:gsub("/.*$", "")
+	d = d:gsub("^%*+%.", "")
+	d = d:gsub("^%.+", ""):gsub("%.+$", "")
+	if #d < 4 or #d > 253 then return nil end
+	if d:find("[^a-z0-9%.%-]") or d:find("%.%.") then return nil end
+	if not d:find("%.") then return nil end
+	local labels = 0
+	for lbl in d:gmatch("[^%.]+") do
+		labels = labels + 1
+		if #lbl == 0 or #lbl > 63 then return nil end
+		if lbl:sub(1, 1) == "-" or lbl:sub(-1, -1) == "-" then return nil end
+	end
+	if labels < 2 then return nil end
+	-- Reject numeric-only TLD
+	local tld = d:match("%.([^%.]+)$") or ""
+	if #tld < 2 or tld:match("^%d+$") then return nil end
+	return d
+end
+
+local function is_parental_rule_active(rule, now_ts, now_min, now_wday)
+	if type(rule) ~= "table" or rule.enabled ~= true then return false end
+	local override_until = tonumber(rule.overrideUntil) or 0
+	if override_until > now_ts then return false end
+	local s_min = parse_hhmm(rule.startTime)
+	local e_min = parse_hhmm(rule.endTime)
+	if not s_min or not e_min or s_min == e_min then return false end
+	if s_min < e_min then
+		return (now_min >= s_min and now_min < e_min) and day_in_list(now_wday, rule.days)
+	else
+		if now_min >= s_min then
+			return day_in_list(now_wday, rule.days)
+		elseif now_min < e_min then
+			local prev_day = (now_wday + 6) % 7
+			return day_in_list(prev_day, rule.days)
+		end
+		return false
+	end
+end
+
+local function is_hidden_category(cfg, cat_id)
+	if type(cfg.hiddenCategories) ~= "table" then return false end
+	for _, h in ipairs(cfg.hiddenCategories) do
+		if tostring(h) == cat_id then return true end
+	end
+	return false
+end
+
+local function resolve_category_domains(cfg, cat_id)
+	if PARENTAL_CATEGORIES[cat_id] then
+		if is_hidden_category(cfg, cat_id) then return nil end
+		if type(cfg.categoryOverrides) == "table" and type(cfg.categoryOverrides[cat_id]) == "table" then
+			return cfg.categoryOverrides[cat_id]
+		end
+		return PARENTAL_CATEGORIES[cat_id]
+	end
+	if type(cfg.customCategories) == "table" then
+		for _, custom in ipairs(cfg.customCategories) do
+			if type(custom) == "table" and tostring(custom.id) == cat_id and type(custom.domains) == "table" then
+				return custom.domains
+			end
+		end
+	end
+	return nil
+end
+
+local function build_dnsmasq_blocklist(cfg)
+	if type(cfg) ~= "table" or cfg.domainBlockingEnabled ~= true then
+		return "# Ruijie Dashboard Parental Domain Blocklist (disabled)\n", 0
+	end
+	local seen = {}
+	local domains = {}
+	local function add_domain(raw)
+		local d = sanitize_domain(raw)
+		if d and not seen[d] then
+			seen[d] = true
+			domains[#domains + 1] = d
+		end
+	end
+	if type(cfg.enabledCategories) == "table" then
+		for _, cat in ipairs(cfg.enabledCategories) do
+			local list = resolve_category_domains(cfg, tostring(cat))
+			if type(list) == "table" then
+				for _, dom in ipairs(list) do add_domain(dom) end
+			end
+		end
+	end
+	if type(cfg.blockedDomains) == "table" then
+		for _, dom in ipairs(cfg.blockedDomains) do add_domain(dom) end
+	end
+	table.sort(domains)
+	local lines = { "# Ruijie Dashboard Parental Domain Blocklist (auto-generated)" }
+	for _, d in ipairs(domains) do
+		lines[#lines + 1] = "address=/" .. d .. "/0.0.0.0"
+		lines[#lines + 1] = "address=/" .. d .. "/::"
+	end
+	return table.concat(lines, "\n") .. "\n", #domains
+end
+
+local function sync_dnsmasq_blocklist(cfg)
+	local content, count = build_dnsmasq_blocklist(cfg)
+	local prev = read_file(DNSMASQ_BLOCKLIST_FILE)
+	if prev == content then
+		return false, count
+	end
+	os.execute("mkdir -p " .. shell_quote(DNSMASQ_DIR))
+	-- Ensure /etc/dnsmasq.conf includes /tmp/dnsmasq.d if not already configured
+	local main_conf = read_file("/etc/dnsmasq.conf") or ""
+	if not main_conf:find("conf%-dir=" .. DNSMASQ_DIR, 1, true) and not main_conf:find("conf-dir=/tmp/dnsmasq.d", 1, true) then
+		local sep = (#main_conf > 0 and main_conf:sub(-1) ~= "\n") and "\n" or ""
+		write_file("/etc/dnsmasq.conf", main_conf .. sep .. "conf-dir=" .. DNSMASQ_DIR .. "\n")
+	end
+	write_file(DNSMASQ_BLOCKLIST_FILE, content)
+	-- Reload dnsmasq cleanly without dropping active DHCP leases
+	os.execute("(/etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 || killall -HUP dnsmasq >/dev/null 2>&1) &")
+	log_msg("Synced dnsmasq domain blocklist (" .. tostring(count) .. " domains)")
+	return true, count
+end
+
+local function reconcile_parental(force_apply)
+	local cfg = read_json(PARENTAL_FILE)
+	if type(cfg) ~= "table" then
+		cfg = { clientSchedules = {}, blockedDomains = {}, enabledCategories = {}, domainBlockingEnabled = false }
+	end
+
+	-- 1. Sync dnsmasq blocklist (only reloads dnsmasq if changed)
+	sync_dnsmasq_blocklist(cfg)
+
+	-- 2. Evaluate active scheduled MAC blocks
+	local now_ts = os.time()
+	local now_h = tonumber(run_cmd('date "+%H"')) or 0
+	local now_m = tonumber(run_cmd('date "+%M"')) or 0
+	local now_wday = tonumber(run_cmd('date "+%w"')) or 0
+	local now_min = now_h * 60 + now_m
+
+	local active_seen = {}
+	local active_macs = {}
+	for _, rule in ipairs(cfg.clientSchedules or {}) do
+		local mac = normalize_mac(rule.mac)
+		if mac and not active_seen[mac] and is_parental_rule_active(rule, now_ts, now_min, now_wday) then
+			active_seen[mac] = true
+			active_macs[#active_macs + 1] = mac
+		end
+	end
+	table.sort(active_macs)
+	local curr_sig = table.concat(active_macs, ",")
+
+	local prev_state = read_json(PARENTAL_ACTIVE_FILE)
+	local prev_sig = (type(prev_state) == "table" and tostring(prev_state.sig or "")) or ""
+
+	if force_apply or curr_sig ~= prev_sig then
+		write_file(PARENTAL_ACTIVE_FILE, cjson.encode({ sig = curr_sig, macs = active_macs, updatedAt = now_ts }))
+		if read_file(CLIENT_CONTROL_BIN) then
+			os.execute("lua " .. shell_quote(CLIENT_CONTROL_BIN) .. " apply </dev/null >/dev/null 2>&1")
+		end
+		log_msg("Parental schedule state reconciled (" .. tostring(#active_macs) .. " active blocked client(s))")
+	end
+end
+
 local function reconcile_boot()
 	local sched = read_json(SCHEDULES_FILE)
 	if type(sched) ~= "table" then return end
@@ -346,6 +539,17 @@ local function reconcile_boot()
 			apply_wifi(true, bands)
 		end
 	end
+
+	-- Reconcile parental controls (dnsmasq RAM blocklist + active bedtime firewall rules)
+	reconcile_parental(true)
+end
+
+if _G.__DASH_SCHEDULE_TEST_EXPORT then
+	return {
+		sanitize_domain = sanitize_domain,
+		is_parental_rule_active = is_parental_rule_active,
+		build_dnsmasq_blocklist = build_dnsmasq_blocklist,
+	}
 end
 
 -- Undo unconfirmed Wi-Fi changes and restore the guest timer before the night schedule is evaluated
@@ -363,6 +567,9 @@ if cmd == "reboot" then
 		os.exit(0)
 	end
 	log_msg(string.format("Executing scheduled router reboot (uptime %.0fs)", up))
+	if read_file("/usr/sbin/dashboard-traffic-collector") then
+		os.execute("lua /usr/sbin/dashboard-traffic-collector flush </dev/null >/dev/null 2>&1")
+	end
 	os.execute("sync && reboot")
 elseif cmd == "led_off" then
 	apply_led_off()
@@ -377,7 +584,9 @@ elseif cmd == "wifi_on" then
 elseif cmd == "reconcile" then
 	reconcile_wifi_manager()
 	reconcile_boot()
+elseif cmd == "parental_reconcile" then
+	reconcile_parental(arg[2] == "--force")
 else
-	io.stderr:write("Usage: dashboard-schedule-runner {reboot|led_off|led_on|led_status|wifi_off|wifi_on|reconcile}\n")
+	io.stderr:write("Usage: dashboard-schedule-runner {reboot|led_off|led_on|led_status|wifi_off|wifi_on|reconcile|parental_reconcile [--force]}\n")
 	os.exit(1)
 end

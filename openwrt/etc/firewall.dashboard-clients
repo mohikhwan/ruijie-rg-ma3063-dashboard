@@ -1,6 +1,6 @@
 #!/bin/sh
-# OpenWrt firewall reload include hook for Ruijie RG-MA3063 Dashboard Client Control
-# Re-applies per-client block and bandwidth shaping rules after every firewall restart.
+# OpenWrt firewall reload include hook for Ruijie RG-MA3063 Dashboard Client Control & Traffic Accounting
+# Re-applies per-client block/shaping rules and restores per-client traffic accounting chain after firewall restarts.
 
 if [ -x /usr/sbin/dashboard-client-control ]; then
 	/usr/sbin/dashboard-client-control apply >/dev/null 2>&1
@@ -9,4 +9,8 @@ fi
 # Guest Wi-Fi isolation has to survive every firewall restart as well
 if [ -x /usr/sbin/dashboard-wifi-manager ]; then
 	/usr/sbin/dashboard-wifi-manager guard >/dev/null 2>&1
+fi
+
+if [ -x /usr/sbin/dashboard-traffic-collector ]; then
+	/usr/sbin/dashboard-traffic-collector sync-rules >/dev/null 2>&1
 fi

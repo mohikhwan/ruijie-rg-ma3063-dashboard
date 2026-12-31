@@ -2,10 +2,9 @@ import React from 'react'
 import {
   Activity,
   Bell,
+  CalendarClock,
   Camera,
-  Cpu,
   ExternalLink,
-  HardDrive,
   LayoutDashboard,
   LogOut,
   Network,
@@ -14,9 +13,9 @@ import {
   Router,
   Server,
   Settings,
-  Shield,
   Terminal,
   User,
+  Users,
   Wifi,
   X,
 } from 'lucide-react'
@@ -34,6 +33,43 @@ const GitHubMark: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5
   </svg>
 )
 
+const RuijieMark: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M7.1 8.4H11.1L7.9 19.5H3.9L7.1 8.4Z" />
+    <path d="M5.7 4.5H16.5C19.8 4.5 21.4 6.2 21.2 8.9C21 11.7 18.8 13.4 15.1 14L19.8 19.5H15.1L10.6 13.6C14.7 12.1 17.2 10.6 17.3 8.8C17.4 7.5 16.5 7 14.8 7H4.8L5.7 4.5Z" />
+  </svg>
+)
+
+const OpenWrtMark: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <circle cx="12" cy="13.8" r="1.85" fill="currentColor" />
+    <path
+      d="M8.89 10.69A4.4 4.4 0 0 1 15.11 10.69"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="butt"
+    />
+    <path
+      d="M6.82 7.84A7.9 7.9 0 0 1 17.18 7.84"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="butt"
+    />
+    <path
+      d="M17.96 8.62A7.9 7.9 0 1 1 6.04 8.62"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="butt"
+    />
+    <path
+      d="M4.16 5.39A11.5 11.5 0 0 1 19.84 5.39"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="butt"
+    />
+  </svg>
+)
+
 interface SidebarProps {
   active: NavSection
   onSelect: (section: NavSection) => void
@@ -44,6 +80,8 @@ interface SidebarProps {
   totalServers: number
   onlineCameras: number
   totalCameras: number
+  activeClients?: number
+  totalClients?: number
   source: 'live' | 'fallback'
   mobileOpen: boolean
   onCloseMobile: () => void
@@ -55,19 +93,22 @@ interface SidebarProps {
   updateInfo?: DashboardUpdateInfo | null
   onOpenSystemUpdate?: () => void
   unreadAlertsCount?: number
+  activeParentalBlockedCount?: number
 }
 
 const NAV_ITEMS: {
   id: NavSection
   label: string
   icon: React.FC<{ className?: string }>
-  badgeKey?: 'servers' | 'cameras' | 'notifications'
+  badgeKey?: 'servers' | 'cameras' | 'clients' | 'parental' | 'notifications'
 }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'network', label: 'Network', icon: Network },
+  { id: 'wifi', label: 'Wi-Fi & Guest', icon: Wifi },
+  { id: 'clients', label: 'Clients', icon: Users, badgeKey: 'clients' },
   { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
   { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },
-  { id: 'network', label: 'Network & Clients', icon: Network },
-  { id: 'wifi', label: 'Wi-Fi & Guest', icon: Wifi },
+  { id: 'parental', label: 'Parental Controls', icon: CalendarClock, badgeKey: 'parental' },
   { id: 'system', label: 'System & Logs', icon: Activity },
   { id: 'notifications', label: 'Notifications', icon: Bell, badgeKey: 'notifications' },
   { id: 'settings', label: 'Connection', icon: Settings },
@@ -83,6 +124,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   totalServers,
   onlineCameras,
   totalCameras,
+  activeClients = 0,
+  totalClients = 0,
   source,
   mobileOpen,
   onCloseMobile,
@@ -94,6 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   updateInfo,
   onOpenSystemUpdate,
   unreadAlertsCount = 0,
+  activeParentalBlockedCount = 0,
 }) => {
   const hasUpdate = Boolean(updateInfo?.updateAvailable && updateInfo?.latestVersion)
   const baseRouter = routerUrl.replace(/\/+$/, '')
@@ -101,13 +145,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const fwTag = firmwareVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || 'OpenWrt'
 
   const luciLinks = [
-    { label: 'Routing', href: `${baseRouter}/cgi-bin/luci/admin/status/routes`, icon: Network },
-    { label: 'Firewall', href: `${baseRouter}/cgi-bin/luci/admin/network/firewall`, icon: Shield },
-    { label: 'Interfaces', href: `${baseRouter}/cgi-bin/luci/admin/network/network`, icon: Cpu },
     ...(baseRouter.includes(':8088')
-      ? [{ label: 'Ruijie Web', href: `${routerHostOnly}/`, icon: Terminal }]
+      ? [{ label: 'Ruijie Web', href: `${routerHostOnly}/`, icon: RuijieMark }]
       : [{ label: 'Terminal', href: `${routerHostOnly}:7681`, icon: Terminal }]),
-    { label: 'LuCI Admin', href: `${baseRouter}/cgi-bin/luci/admin/status/overview`, icon: HardDrive },
+    { label: 'LuCI Admin', href: `${baseRouter}/cgi-bin/luci/admin/status/overview`, icon: OpenWrtMark },
   ]
 
   const renderContent = (isCollapsed: boolean) => (
@@ -196,18 +237,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? `${onlineServers}/${totalServers}`
                 : item.badgeKey === 'cameras'
                   ? `${onlineCameras}/${totalCameras}`
-                  : item.badgeKey === 'notifications' && unreadAlertsCount > 0
-                    ? `${unreadAlertsCount}`
-                    : null
+                  : item.badgeKey === 'clients' && totalClients > 0
+                    ? `${activeClients}/${totalClients}`
+                    : item.badgeKey === 'parental' && activeParentalBlockedCount > 0
+                      ? `${activeParentalBlockedCount}`
+                      : item.badgeKey === 'notifications' && unreadAlertsCount > 0
+                        ? `${unreadAlertsCount}`
+                        : null
             const compactCount =
               item.badgeKey === 'servers'
                 ? totalServers
                 : item.badgeKey === 'cameras'
                   ? totalCameras
-                  : item.badgeKey === 'notifications'
-                    ? unreadAlertsCount
-                    : null
+                  : item.badgeKey === 'clients'
+                    ? activeClients
+                    : item.badgeKey === 'parental'
+                      ? activeParentalBlockedCount
+                      : item.badgeKey === 'notifications'
+                        ? unreadAlertsCount
+                        : null
             const isAlertBadge = item.badgeKey === 'notifications' && unreadAlertsCount > 0
+            const isParentalBadge = item.badgeKey === 'parental' && activeParentalBlockedCount > 0
 
             return (
               <button
@@ -249,7 +299,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {isCollapsed && compactCount !== null && compactCount > 0 && (
                   <span
                     className={`font-mono-tabular pointer-events-none absolute top-0.5 right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[8.5px] leading-none font-bold text-white shadow-xs ${
-                      isAlertBadge ? 'bg-rose-500' : 'bg-sky-500'
+                      isAlertBadge
+                        ? 'bg-rose-500'
+                        : isParentalBadge
+                          ? 'bg-violet-500'
+                          : 'bg-sky-500'
                     }`}
                   >
                     {compactCount}
@@ -261,9 +315,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className={`font-mono-tabular rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                       isAlertBadge
                         ? 'bg-rose-500 text-white'
-                        : isActive
-                          ? 'bg-sky-500/15 text-sky-700 dark:bg-sky-400/20 dark:text-sky-200'
-                          : 'bg-slate-200/70 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                        : isParentalBadge
+                          ? 'bg-violet-500/15 text-violet-700 dark:bg-violet-400/20 dark:text-violet-300'
+                          : isActive
+                            ? 'bg-sky-500/15 text-sky-700 dark:bg-sky-400/20 dark:text-sky-200'
+                            : 'bg-slate-200/70 text-slate-600 dark:bg-white/10 dark:text-slate-300'
                     }`}
                   >
                     {badgeText}
@@ -279,7 +335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="mx-2 my-2 border-t border-slate-200/70 dark:border-white/10" />
         ) : (
           <div className="mt-5 mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
-            OpenWrt LuCI
+            Ruijie LuCI
           </div>
         )}
         <div className={isCollapsed ? 'space-y-0.5 pb-1' : 'space-y-0.5 pb-1'}>
@@ -291,7 +347,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 href={link.href}
                 target="_blank"
                 rel="noreferrer"
-                title={isCollapsed ? `${link.label} (OpenWrt LuCI)` : undefined}
+                title={isCollapsed ? `${link.label} (Ruijie LuCI)` : undefined}
                 aria-label={link.label}
                 className={`group flex items-center rounded-xl text-[12.5px] font-medium text-slate-500 transition-colors hover:bg-slate-900/[0.04] hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-200 ${
                   isCollapsed

@@ -10,6 +10,8 @@ import type {
   DeviceIconKind,
   DhcpAclMode,
   IpCamera,
+  ParentalConfig,
+  ParentalResponse,
   RouterSchedulesConfig,
   RouterSchedulesResponse,
   SaveWifiNetworkPayload,
@@ -18,13 +20,18 @@ import type {
   SetGuestWifiPayload,
   SpeedtestStatus,
   WifiOverviewResponse,
+  TrafficHistoryResponse,
+  TrafficQuotaConfig,
 } from '../types/dashboard'
 import { buildDefaultTemplates, hydrateAlertTemplates } from '../utils/alertTemplates'
 import {
+  DEFAULT_DEMO_PARENTAL_CONFIG,
   DEFAULT_SETTINGS,
   INITIAL_CAMERAS,
   INITIAL_SERVERS,
+  generateFallbackParentalResponse,
   generateFallbackSnapshot,
+  generateFallbackTrafficHistory,
   triggerFallbackRamRelease,
 } from './mockData'
 
@@ -344,6 +351,20 @@ export async function fetchDashboardSnapshot(
       source: 'live',
       fetchedAt: new Date().toISOString(),
       isp: { ...fallback.isp, ...(data.isp || {}) },
+      telemetryHistory: Array.isArray(data.telemetryHistory)
+        ? data.telemetryHistory
+            .filter((pt): pt is NonNullable<DashboardSnapshot['telemetryHistory']>[number] =>
+              Boolean(pt && typeof pt.time === 'string')
+            )
+            .map((pt) => ({
+              time: String(pt.time),
+              cpu: Number(pt.cpu) || 0,
+              temp: Number(pt.temp) || 0,
+              rxMbps: Number(pt.rxMbps) || 0,
+              txMbps: Number(pt.txMbps) || 0,
+              memPercent: Number(pt.memPercent) || 0,
+            }))
+        : undefined,
       system: { ...fallback.system, ...data.system },
       memory: { ...fallback.memory, ...data.memory },
       storage: Array.isArray(data.storage) ? data.storage : [],
@@ -1482,6 +1503,348 @@ export const EMPTY_SPEEDTEST_STATUS: SpeedtestStatus = {
   testedAt: '',
   error: '',
   history: [],
+}
+
+export const DEFAULT_TRAFFIC_QUOTA: TrafficQuotaConfig = {
+  enabled: false,
+  monthlyLimitGb: 1000,
+  resetDay: 1,
+  warnPercent: 80,
+  alertEnabled: true,
+  lastAlertCycle: '',
+}
+
+let fallbackQuotaState: Partial<TrafficQuotaConfig> | undefined
+let fallbackClearedScope: 'all' | 'wan' | 'clients' | null = null
+
+export async function fetchTrafficHistory(
+  settings: DashboardSettings
+): Promise<TrafficHistoryResponse> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=get_traffic_history`,
+      { headers: { Accept: 'application/json' } },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (
+      parseError ||
+      !res.ok ||
+      isOutdatedActionFallback(res, data) ||
+      !Array.isArray(data.daily)
+    ) {
+      return generateFallbackTrafficHistory(fallbackQuotaState, fallbackClearedScope)
+    }
+    const parsed = data as Partial<TrafficHistoryResponse>
+    const fallback = generateFallbackTrafficHistory()
+    return {
+      source: 'live',
+      wanDevice: typeof parsed.wanDevice === 'string' ? parsed.wanDevice : fallback.wanDevice,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : fallback.updatedAt,
+      lastFlushedAt: typeof parsed.lastFlushedAt === 'string' ? parsed.lastFlushedAt : '',
+      quota: {
+        ...DEFAULT_TRAFFIC_QUOTA,
+        ...(parsed.quota || {}),
+      },
+      summary: {
+        ...fallback.summary,
+        ...(parsed.summary || {}),
+      },
+      hourlyByDate:
+        parsed.hourlyByDate && typeof parsed.hourlyByDate === 'object'
+          ? parsed.hourlyByDate
+          : undefined,
+      daily: Array.isArray(parsed.daily) ? parsed.daily : [],
+      monthly: Array.isArray(parsed.monthly) ? parsed.monthly : [],
+      clients: {
+        daily: Array.isArray(parsed.clients?.daily) ? parsed.clients.daily : [],
+        weekly: Array.isArray(parsed.clients?.weekly) ? parsed.clients.weekly : [],
+        monthly: Array.isArray(parsed.clients?.monthly) ? parsed.clients.monthly : [],
+      },
+      clientDirectory:
+        parsed.clientDirectory && typeof parsed.clientDirectory === 'object'
+          ? parsed.clientDirectory
+          : undefined,
+      clientsHourly:
+        parsed.clientsHourly && typeof parsed.clientsHourly === 'object'
+          ? parsed.clientsHourly
+          : undefined,
+      clientsByDate:
+        parsed.clientsByDate && typeof parsed.clientsByDate === 'object'
+          ? parsed.clientsByDate
+          : undefined,
+      clientsByMonth:
+        parsed.clientsByMonth && typeof parsed.clientsByMonth === 'object'
+          ? parsed.clientsByMonth
+          : undefined,
+      clientAccounting: {
+        ...fallback.clientAccounting,
+        ...(parsed.clientAccounting || {}),
+      },
+    }
+  } catch {
+    return generateFallbackTrafficHistory(fallbackQuotaState, fallbackClearedScope)
+  }
+}
+
+export async function saveTrafficQuota(
+  settings: DashboardSettings,
+  quota: TrafficQuotaConfig,
+  isFallbackPreview = false
+): Promise<{ ok: boolean; quota?: TrafficQuotaConfig; error?: string }> {
+  if (isFallbackPreview) {
+    fallbackQuotaState = { ...quota }
+    return { ok: true, quota }
+  }
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=save_traffic_quota`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(quota),
+      },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        quota: (data.quota as TrafficQuotaConfig | undefined) ?? quota,
+      }
+    }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to save FUP quota settings (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function resetTrafficHistory(
+  settings: DashboardSettings,
+  scope: 'all' | 'wan' | 'clients' = 'all',
+  isFallbackPreview = false
+): Promise<{ ok: boolean; error?: string }> {
+  if (isFallbackPreview) {
+    fallbackClearedScope =
+      fallbackClearedScope && fallbackClearedScope !== scope ? 'all' : scope
+    return { ok: true }
+  }
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=reset_traffic_history`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ scope }),
+      },
+      6000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) return { ok: true }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to reset traffic history (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export const DEFAULT_PARENTAL_CONFIG: ParentalConfig = {
+  clientSchedules: [],
+  blockedDomains: [],
+  enabledCategories: [],
+  domainBlockingEnabled: false,
+}
+
+let fallbackParentalConfig: ParentalConfig = {
+  ...DEFAULT_DEMO_PARENTAL_CONFIG,
+  clientSchedules: DEFAULT_DEMO_PARENTAL_CONFIG.clientSchedules.map((r) => ({ ...r, days: [...r.days] })),
+  blockedDomains: [...DEFAULT_DEMO_PARENTAL_CONFIG.blockedDomains],
+  enabledCategories: [...DEFAULT_DEMO_PARENTAL_CONFIG.enabledCategories],
+}
+
+export async function fetchParentalConfig(
+  settings: DashboardSettings
+): Promise<ParentalResponse> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=get_parental`,
+      { headers: { Accept: 'application/json' } },
+      5000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (
+      parseError ||
+      !res.ok ||
+      isOutdatedActionFallback(res, data) ||
+      typeof data.config !== 'object' ||
+      data.config === null
+    ) {
+      return generateFallbackParentalResponse(fallbackParentalConfig)
+    }
+    const parsed = data as Partial<ParentalResponse>
+    const cfg = parsed.config ?? DEFAULT_PARENTAL_CONFIG
+    return {
+      source: 'live',
+      config: {
+        clientSchedules: Array.isArray(cfg.clientSchedules) ? cfg.clientSchedules : [],
+        blockedDomains: Array.isArray(cfg.blockedDomains) ? cfg.blockedDomains : [],
+        enabledCategories: Array.isArray(cfg.enabledCategories) ? cfg.enabledCategories : [],
+        domainBlockingEnabled: Boolean(cfg.domainBlockingEnabled),
+      },
+      localTime: typeof parsed.localTime === 'string' ? parsed.localTime : '',
+      serverTimestamp: Number(parsed.serverTimestamp || Math.floor(Date.now() / 1000)),
+      activeBlockedMacs: Array.isArray(parsed.activeBlockedMacs) ? parsed.activeBlockedMacs : [],
+      clientStates:
+        parsed.clientStates && typeof parsed.clientStates === 'object' ? parsed.clientStates : {},
+      effectiveDomainCount: Number(parsed.effectiveDomainCount || 0),
+    }
+  } catch {
+    return generateFallbackParentalResponse(fallbackParentalConfig)
+  }
+}
+
+export async function saveParentalConfig(
+  settings: DashboardSettings,
+  config: ParentalConfig,
+  isFallbackPreview = false
+): Promise<{ ok: boolean; response?: ParentalResponse; error?: string }> {
+  if (isFallbackPreview) {
+    fallbackParentalConfig = {
+      ...config,
+      clientSchedules: config.clientSchedules.map((r) => ({ ...r, days: [...r.days] })),
+      blockedDomains: [...config.blockedDomains],
+      enabledCategories: [...config.enabledCategories],
+    }
+    return { ok: true, response: generateFallbackParentalResponse(fallbackParentalConfig) }
+  }
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=save_parental`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(config),
+      },
+      8000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      const parsed = data as Partial<ParentalResponse>
+      return {
+        ok: true,
+        response: parsed.config
+          ? {
+              source: 'live',
+              config: parsed.config,
+              localTime: typeof parsed.localTime === 'string' ? parsed.localTime : '',
+              serverTimestamp: Number(parsed.serverTimestamp || Math.floor(Date.now() / 1000)),
+              activeBlockedMacs: Array.isArray(parsed.activeBlockedMacs)
+                ? parsed.activeBlockedMacs
+                : [],
+              clientStates:
+                parsed.clientStates && typeof parsed.clientStates === 'object'
+                  ? parsed.clientStates
+                  : {},
+              effectiveDomainCount: Number(parsed.effectiveDomainCount || 0),
+            }
+          : undefined,
+      }
+    }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to save parental controls (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
+}
+
+export async function overrideParentalClient(
+  settings: DashboardSettings,
+  payload: { mac: string; durationMinutes: number },
+  isFallbackPreview = false
+): Promise<{ ok: boolean; response?: ParentalResponse; error?: string }> {
+  if (isFallbackPreview) {
+    const upper = payload.mac.toUpperCase()
+    const ovUntil =
+      payload.durationMinutes > 0
+        ? Math.floor(Date.now() / 1000) + payload.durationMinutes * 60
+        : 0
+    fallbackParentalConfig = {
+      ...fallbackParentalConfig,
+      clientSchedules: fallbackParentalConfig.clientSchedules.map((r) =>
+        r.mac.toUpperCase() === upper ? { ...r, overrideUntil: ovUntil } : r
+      ),
+    }
+    return { ok: true, response: generateFallbackParentalResponse(fallbackParentalConfig) }
+  }
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=override_parental_client`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      7000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      const parsed = data as Partial<ParentalResponse>
+      return {
+        ok: true,
+        response: parsed.config
+          ? {
+              source: 'live',
+              config: parsed.config,
+              localTime: typeof parsed.localTime === 'string' ? parsed.localTime : '',
+              serverTimestamp: Number(parsed.serverTimestamp || Math.floor(Date.now() / 1000)),
+              activeBlockedMacs: Array.isArray(parsed.activeBlockedMacs)
+                ? parsed.activeBlockedMacs
+                : [],
+              clientStates:
+                parsed.clientStates && typeof parsed.clientStates === 'object'
+                  ? parsed.clientStates
+                  : {},
+              effectiveDomainCount: Number(parsed.effectiveDomainCount || 0),
+            }
+          : undefined,
+      }
+    }
+    if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to update parental override (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach router API' }
+  }
 }
 
 export async function fetchSpeedtestStatus(settings: DashboardSettings): Promise<SpeedtestStatus> {

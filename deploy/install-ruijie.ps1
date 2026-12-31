@@ -65,9 +65,11 @@ try {
     Copy-Item -Path "openwrt\usr\sbin\dashboard-speedtest" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-speedtest") -Force
     Copy-Item -Path "openwrt\usr\sbin\dashboard-schedule-runner" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-schedule-runner") -Force
     Copy-Item -Path "openwrt\usr\sbin\dashboard-wifi-manager" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-wifi-manager") -Force
+    Copy-Item -Path "openwrt\usr\sbin\dashboard-traffic-collector" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-traffic-collector") -Force
     Copy-Item -Path "openwrt\usr\sbin\dashboard-updater" -Destination (Join-Path $TmpStage "usr\sbin\dashboard-updater") -Force
     Copy-Item -Path "openwrt\etc\init.d\dashboard-client-control" -Destination (Join-Path $TmpStage "etc\init.d\dashboard-client-control") -Force
     Copy-Item -Path "openwrt\etc\init.d\dashboard-schedules" -Destination (Join-Path $TmpStage "etc\init.d\dashboard-schedules") -Force
+    Copy-Item -Path "openwrt\etc\init.d\dashboard-traffic" -Destination (Join-Path $TmpStage "etc\init.d\dashboard-traffic") -Force
     Copy-Item -Path "openwrt\etc\firewall.dashboard-clients" -Destination (Join-Path $TmpStage "etc\firewall.dashboard-clients") -Force
     Copy-Item -Path "openwrt\usr\lib\lua\luci\controller\admin\dashboard.lua" -Destination (Join-Path $TmpStage "usr\lib\lua\luci\controller\admin\dashboard.lua") -Force
     Copy-Item -Path "openwrt\usr\lib\lua\luci\view\dashboard\overview.htm" -Destination (Join-Path $TmpStage "usr\lib\lua\luci\view\dashboard\overview.htm") -Force
@@ -113,9 +115,11 @@ install_file "$STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-clie
 install_file "$STAGE/usr/sbin/dashboard-speedtest" /usr/sbin/dashboard-speedtest 755
 install_file "$STAGE/usr/sbin/dashboard-schedule-runner" /usr/sbin/dashboard-schedule-runner 755
 install_file "$STAGE/usr/sbin/dashboard-wifi-manager" /usr/sbin/dashboard-wifi-manager 755
+install_file "$STAGE/usr/sbin/dashboard-traffic-collector" /usr/sbin/dashboard-traffic-collector 755
 install_file "$STAGE/usr/sbin/dashboard-updater" /usr/sbin/dashboard-updater 755
 install_file "$STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
 install_file "$STAGE/etc/init.d/dashboard-schedules" /etc/init.d/dashboard-schedules 755
+install_file "$STAGE/etc/init.d/dashboard-traffic" /etc/init.d/dashboard-traffic 755
 install_file "$STAGE/etc/firewall.dashboard-clients" /etc/firewall.dashboard-clients 755
 install_file "$STAGE/usr/lib/lua/luci/controller/admin/dashboard.lua" /usr/lib/lua/luci/controller/admin/dashboard.lua 644
 install_file "$STAGE/usr/lib/lua/luci/view/dashboard/overview.htm" /usr/lib/lua/luci/view/dashboard/overview.htm 644
@@ -129,6 +133,8 @@ chown -R root:root /www/dashboard /etc/dashboard /usr/lib/lua/luci/controller/ad
 
 /etc/init.d/dashboard-client-control enable >/dev/null 2>&1 || true
 /etc/init.d/dashboard-schedules enable >/dev/null 2>&1 || true
+/etc/init.d/dashboard-traffic enable >/dev/null 2>&1 || true
+/etc/init.d/dashboard-traffic start </dev/null >/dev/null 2>&1 || true
 if ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
   uci set firewall.dashboard_clients=include
   uci set firewall.dashboard_clients.path="/etc/firewall.dashboard-clients"
