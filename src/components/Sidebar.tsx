@@ -68,10 +68,10 @@ const NAV_ITEMS: {
   badgeKey?: 'servers' | 'cameras' | 'clients' | 'parental' | 'notifications'
 }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
-  { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },
   { id: 'network', label: 'Network', icon: Network },
   { id: 'clients', label: 'Clients', icon: Users, badgeKey: 'clients' },
+  { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
+  { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },
   { id: 'parental', label: 'Parental Controls', icon: CalendarClock, badgeKey: 'parental' },
   { id: 'system', label: 'System & Logs', icon: Activity },
   { id: 'notifications', label: 'Notifications', icon: Bell, badgeKey: 'notifications' },
