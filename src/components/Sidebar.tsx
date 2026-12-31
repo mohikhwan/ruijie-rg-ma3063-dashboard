@@ -18,6 +18,7 @@ import {
   Shield,
   Terminal,
   User,
+  Users,
   X,
 } from 'lucide-react'
 import type { DashboardUpdateInfo, NavSection } from '../types/dashboard'
@@ -44,6 +45,8 @@ interface SidebarProps {
   totalServers: number
   onlineCameras: number
   totalCameras: number
+  activeClients?: number
+  totalClients?: number
   source: 'live' | 'fallback'
   mobileOpen: boolean
   onCloseMobile: () => void
@@ -62,12 +65,13 @@ const NAV_ITEMS: {
   id: NavSection
   label: string
   icon: React.FC<{ className?: string }>
-  badgeKey?: 'servers' | 'cameras' | 'parental' | 'notifications'
+  badgeKey?: 'servers' | 'cameras' | 'clients' | 'parental' | 'notifications'
 }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
   { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },
-  { id: 'network', label: 'Network & Clients', icon: Network },
+  { id: 'network', label: 'Network & WAN', icon: Network },
+  { id: 'clients', label: 'Clients', icon: Users, badgeKey: 'clients' },
   { id: 'parental', label: 'Parental Controls', icon: CalendarClock, badgeKey: 'parental' },
   { id: 'system', label: 'System & Logs', icon: Activity },
   { id: 'notifications', label: 'Notifications', icon: Bell, badgeKey: 'notifications' },
@@ -84,6 +88,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   totalServers,
   onlineCameras,
   totalCameras,
+  activeClients = 0,
+  totalClients = 0,
   source,
   mobileOpen,
   onCloseMobile,
@@ -198,21 +204,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? `${onlineServers}/${totalServers}`
                 : item.badgeKey === 'cameras'
                   ? `${onlineCameras}/${totalCameras}`
-                  : item.badgeKey === 'parental' && activeParentalBlockedCount > 0
-                    ? `${activeParentalBlockedCount}`
-                    : item.badgeKey === 'notifications' && unreadAlertsCount > 0
-                      ? `${unreadAlertsCount}`
-                      : null
+                  : item.badgeKey === 'clients' && totalClients > 0
+                    ? `${activeClients}/${totalClients}`
+                    : item.badgeKey === 'parental' && activeParentalBlockedCount > 0
+                      ? `${activeParentalBlockedCount}`
+                      : item.badgeKey === 'notifications' && unreadAlertsCount > 0
+                        ? `${unreadAlertsCount}`
+                        : null
             const compactCount =
               item.badgeKey === 'servers'
                 ? totalServers
                 : item.badgeKey === 'cameras'
                   ? totalCameras
-                  : item.badgeKey === 'parental'
-                    ? activeParentalBlockedCount
-                    : item.badgeKey === 'notifications'
-                      ? unreadAlertsCount
-                      : null
+                  : item.badgeKey === 'clients'
+                    ? activeClients
+                    : item.badgeKey === 'parental'
+                      ? activeParentalBlockedCount
+                      : item.badgeKey === 'notifications'
+                        ? unreadAlertsCount
+                        : null
             const isAlertBadge = item.badgeKey === 'notifications' && unreadAlertsCount > 0
             const isParentalBadge = item.badgeKey === 'parental' && activeParentalBlockedCount > 0
 

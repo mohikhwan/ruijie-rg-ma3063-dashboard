@@ -974,6 +974,8 @@ export const App: React.FC = () => {
         totalServers={snapshot.servers.length}
         onlineCameras={onlineCameraCount}
         totalCameras={snapshot.cameras.length}
+        activeClients={snapshot.clients.filter((c) => c.active).length}
+        totalClients={snapshot.clients.length}
         source={snapshot.source}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
@@ -1039,7 +1041,7 @@ export const App: React.FC = () => {
               }
               onReleaseRam={handleReleaseRam}
               releasingRam={releasingRam}
-              onOpenNetworkPage={() => setSection('network')}
+              onOpenNetworkPage={() => setSection('clients')}
               onOpenServersPage={(openAdd) => {
                 if (openAdd) setOpenAddServerRequest(true)
                 setSection('servers')
@@ -1113,8 +1115,9 @@ export const App: React.FC = () => {
               />
             )}
 
-            {section === 'network' && (
+            {(section === 'network' || section === 'clients') && (
               <NetworkView
+                viewMode={section}
                 snapshot={snapshot}
                 history={history}
                 settings={settings}

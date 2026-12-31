@@ -112,7 +112,7 @@ export function deriveActiveAlerts(snapshot: DashboardSnapshot): ActiveAlertItem
         detail: `${cl.ip} · ${cl.mac}${cl.band ? ` · WiFi ${cl.band}` : ''}`,
         severity: 'warn',
         category: 'clients',
-        target: 'network',
+        target: 'clients',
       })
     }
   }

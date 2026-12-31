@@ -3,6 +3,7 @@ export type NavSection =
   | 'servers'
   | 'cameras'
   | 'network'
+  | 'clients'
   | 'parental'
   | 'system'
   | 'notifications'

@@ -66,6 +66,7 @@ import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
 import { TrafficHistoryCard } from './TrafficHistoryCard'
 
 interface NetworkViewProps {
+  viewMode?: 'network' | 'clients'
   snapshot: DashboardSnapshot
   history: TelemetryPoint[]
   settings: DashboardSettings
@@ -332,6 +333,7 @@ function formatPackets(pkts?: number): string {
 }
 
 export const NetworkView: React.FC<NetworkViewProps> = ({
+  viewMode = 'network',
   snapshot,
   history,
   settings,
@@ -353,7 +355,13 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   onSetClientLimit,
   onSetClientBlock,
 }) => {
-  const [networkTab, setNetworkTab] = useState<NetworkTab>('clients')
+  const [networkTab, setNetworkTab] = useState<NetworkTab>(() =>
+    viewMode === 'clients' ? 'clients' : 'isp'
+  )
+
+  useEffect(() => {
+    setNetworkTab(viewMode === 'clients' ? 'clients' : 'isp')
+  }, [viewMode])
   const [clientFilter, setClientFilter] = useState<ClientFilter>('all')
   const [sortKey, setSortKey] = useState<ClientSortKey | null>(null)
   const [sortDir, setSortDir] = useState<SortDir>('asc')
@@ -400,16 +408,17 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   }, [settings])
 
   useEffect(() => {
+    if (viewMode !== 'network') return
     void refreshSpeedtest()
-  }, [refreshSpeedtest])
+  }, [refreshSpeedtest, viewMode])
 
   useEffect(() => {
-    if (speedtest.status !== 'running') return
+    if (viewMode !== 'network' || speedtest.status !== 'running') return
     const timer = setInterval(() => {
       void refreshSpeedtest()
     }, 1200)
     return () => clearInterval(timer)
-  }, [speedtest.status, refreshSpeedtest])
+  }, [speedtest.status, refreshSpeedtest, viewMode])
 
   const handleRunSpeedtest = async () => {
     setSpeedActionBusy(true)
@@ -1094,7 +1103,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Connected Devices Overview KPI Strip */}
+      {/* Connected Devices Overview KPI Strip (Clients Page Only) */}
+      {viewMode === 'clients' && (
       <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <button
           type="button"
@@ -1259,25 +1269,12 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           </div>
         </button>
       </section>
+      )}
 
-      {/* Compact Workspace Sub-Navigation Bar (3 Tabs) */}
+      {/* Compact Workspace Sub-Navigation Bar (Network & WAN Page Only: 2 Tabs) */}
+      {viewMode === 'network' && (
       <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 sm:px-4">
         <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]">
-          <button
-            type="button"
-            onClick={() => setNetworkTab('clients')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-              networkTab === 'clients'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
-                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            Clients &amp; DHCP
-            <span className="font-mono-tabular rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10px] dark:bg-white/10">
-              {activeCount}/{clients.length}
-            </span>
-          </button>
           <button
             type="button"
             onClick={() => setNetworkTab('isp')}
@@ -1315,7 +1312,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             }`}
           >
             <Network className="h-3.5 w-3.5" />
-            Interfaces
+            Interfaces &amp; Ports
           </button>
         </div>
 
@@ -1353,9 +1350,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* TAB 2: ISP & WAN Traffic */}
-      {networkTab === 'isp' && (
+      {viewMode === 'network' && networkTab === 'isp' && (
         <div className="space-y-4">
           {/* Top Row: Compact ISP Health Monitor + Real-Time WAN Traffic side-by-side */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -1883,7 +1881,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       )}
 
       {/* TAB 3: Interfaces & Switch Port Mapping (LuCI Interface Overview style) */}
-      {networkTab === 'interfaces' && (
+      {viewMode === 'network' && networkTab === 'interfaces' && (
         <div className="space-y-4">
           {/* Physical Switch Port Mapping Card */}
           <section className="glass-panel rounded-3xl p-5 sm:p-6">
@@ -2364,8 +2362,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         </div>
       )}
 
-      {/* TAB 1: DHCP Leases & Active Clients Table (default front-and-center) */}
-      {networkTab === 'clients' && (
+      {/* TAB 1: DHCP Leases & Active Clients Table (Clients Page) */}
+      {viewMode === 'clients' && (
       <div className="space-y-4">
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
