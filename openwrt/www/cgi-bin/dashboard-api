@@ -100,7 +100,7 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands", "daily", "weekly", "monthly", "clientSchedules", "blockedDomains", "enabledCategories", "activeBlockedMacs", "activeRuleIds", "scheduledBlockedMacs", "radios", "ssids", "allowedChannels", "supportedModes", "supportedBandwidths", "ssidIds", "warnings", "neighbors", "channels" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "telemetryHistory", "wanEvents", "days", "bands", "daily", "weekly", "monthly", "clientSchedules", "blockedDomains", "enabledCategories", "customCategories", "hiddenCategories", "domains", "activeBlockedMacs", "activeRuleIds", "scheduledBlockedMacs", "radios", "ssids", "allowedChannels", "supportedModes", "supportedBandwidths", "ssidIds", "warnings", "neighbors", "channels" }
 
 local SCHED = {}
 
@@ -2584,7 +2584,9 @@ end
 if action == "get_parental" then
 	local raw_par = read_json(CFG.PARENTAL_FILE)
 	local cfg = (raw_par and PARENTAL.validate(raw_par)) or PARENTAL.defaults()
-	send_json(PARENTAL.evaluate_runtime(cfg))
+	local rt = PARENTAL.evaluate_runtime(cfg)
+	rt.ok = true
+	send_json(rt)
 	os.exit(0)
 end
 
@@ -2670,6 +2672,7 @@ if action == "get_traffic_history" then
 	local out = run_cmd("lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " dump </dev/null 2>/dev/null")
 	local ok_t, parsed_t = pcall(cjson.decode, out)
 	if ok_t and type(parsed_t) == "table" then
+		parsed_t.ok = true
 		send_json(parsed_t)
 	else
 		send_json({ ok = false, error = "Failed to read WAN & per-client traffic history" }, "500 Internal Server Error")
