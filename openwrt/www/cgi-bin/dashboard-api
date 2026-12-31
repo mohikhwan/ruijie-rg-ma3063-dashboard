@@ -13,6 +13,7 @@ local CFG = {
 	CAMERAS_FILE = "/etc/dashboard/cameras.json",
 	ALERTS_FILE = "/etc/dashboard/alerts.json",
 	SCHEDULES_FILE = "/etc/dashboard/schedules.json",
+	PARENTAL_FILE = "/etc/dashboard/parental.json",
 	KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json",
 	DHCP_ACL_FILE = "/etc/dashboard/dhcp-acl.json",
 	DEVICE_META_FILE = "/etc/dashboard/device-meta.json",
@@ -26,6 +27,9 @@ local CFG = {
 	SPEEDTEST_STATE_FILE = "/tmp/dashboard-speedtest.json",
 	SPEEDTEST_CANCEL_FILE = "/tmp/dashboard-speedtest.cancel",
 	SPEEDTEST_HISTORY_FILE = "/etc/dashboard/speedtest-history.json",
+	TRAFFIC_HISTORY_FILE = "/etc/dashboard/traffic-history.json",
+	TRAFFIC_LIVE_FILE = "/tmp/dashboard-traffic-live.json",
+	TRAFFIC_COLLECTOR_BIN = "/usr/sbin/dashboard-traffic-collector",
 	SCHEDULE_RUNNER_BIN = "/usr/sbin/dashboard-schedule-runner",
 	UPDATER_BIN = "/usr/sbin/dashboard-updater",
 	UPDATE_STATE_FILE = "/tmp/dashboard-update-state.json",
@@ -34,6 +38,8 @@ local CFG = {
 	ISP_CACHE_FILE = "/tmp/dashboard-isp.json",
 	ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json",
 	ISP_HISTORY_FILE = "/tmp/dashboard-isp-history.json",
+	TELEMETRY_HISTORY_FILE = "/tmp/dashboard-telemetry-history.json",
+	TELEMETRY_MAX_SAMPLES = 30,
 	WAN_STATE_FILE = "/tmp/dashboard-wan-state.json",
 	WAN_EVENTS_FILE = "/etc/dashboard/wan-events.json",
 	ISP_HEALTH_TTL = 30,
@@ -93,7 +99,7 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands", "daily", "weekly", "monthly", "clientSchedules", "blockedDomains", "enabledCategories", "activeBlockedMacs", "activeRuleIds", "scheduledBlockedMacs" }
 
 local SCHED = {}
 
@@ -207,7 +213,8 @@ function SCHED.sync_cron(sched)
 	local cron_raw = read_file(CFG.CRONTAB_FILE) or ""
 	local kept = {}
 	for line in cron_raw:gmatch("[^\n]+") do
-		if not line:find("dashboard%-schedule%-runner") and not line:find("# dashboard%-schedule") then
+		local is_parental = line:find("# dashboard%-parental") ~= nil or line:find("parental_reconcile") ~= nil
+		if is_parental or (not line:find("dashboard%-schedule%-runner") and not line:find("# dashboard%-schedule")) then
 			kept[#kept + 1] = line
 		end
 	end
@@ -235,6 +242,363 @@ function SCHED.sync_cron(sched)
 		kept[#kept + 1] = string.format("%d %d * * %s %s wifi_on %s # dashboard-schedule", nm, nh, on_days, CFG.SCHEDULE_RUNNER_BIN, bands_csv)
 	end
 
+	os.execute("mkdir -p /etc/crontabs")
+	write_file(CFG.CRONTAB_FILE, (#kept > 0 and (table.concat(kept, "\n") .. "\n") or ""))
+	os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
+	os.execute("sync")
+end
+
+local PARENTAL = {}
+
+PARENTAL.CATEGORIES = {
+	social_video = { "tiktok.com", "tiktokv.com", "tiktokcdn.com", "musical.ly", "douyin.com" },
+	gaming_portals = { "roblox.com", "rbxcdn.com", "epicgames.com", "steampowered.com", "steamcommunity.com" },
+	streaming = { "netflix.com", "twitch.tv", "disneyplus.com" },
+	adult_safe = { "pornhub.com", "xvideos.com", "xnxx.com", "redtube.com", "xhamster.com", "onlyfans.com" },
+}
+
+function PARENTAL.defaults()
+	return {
+		clientSchedules = {},
+		blockedDomains = {},
+		enabledCategories = {},
+		domainBlockingEnabled = false,
+	}
+end
+
+function PARENTAL.sanitize_domain(raw)
+	if type(raw) ~= "string" then return nil end
+	local d = string.lower(trim(raw))
+	d = d:gsub("^https?://", "")
+	d = d:gsub("/.*$", "")
+	d = d:gsub("^%*+%.", "")
+	d = d:gsub("^%.+", ""):gsub("%.+$", "")
+	if #d < 4 or #d > 253 then return nil end
+	if d:find("[^a-z0-9%.%-]") or d:find("%.%.") then return nil end
+	if not d:find("%.") then return nil end
+	local labels = 0
+	for lbl in d:gmatch("[^%.]+") do
+		labels = labels + 1
+		if #lbl == 0 or #lbl > 63 then return nil end
+		if lbl:sub(1, 1) == "-" or lbl:sub(-1, -1) == "-" then return nil end
+	end
+	if labels < 2 then return nil end
+	local tld = d:match("%.([^%.]+)$") or ""
+	if #tld < 2 or tld:match("^%d+$") then return nil end
+	return d
+end
+
+function PARENTAL.normalize_mac(raw)
+	if type(raw) ~= "string" then return nil end
+	local clean = string.upper((raw:gsub("[:%-]", "")))
+	if not clean:match("^[0-9A-F]+$") or #clean ~= 12 then return nil end
+	return string.format(
+		"%s:%s:%s:%s:%s:%s",
+		clean:sub(1, 2), clean:sub(3, 4), clean:sub(5, 6),
+		clean:sub(7, 8), clean:sub(9, 10), clean:sub(11, 12)
+	)
+end
+
+function PARENTAL.resolve_category_domains(cfg, cat_id)
+	if PARENTAL.CATEGORIES[cat_id] then
+		if type(cfg.hiddenCategories) == "table" then
+			for _, h in ipairs(cfg.hiddenCategories) do
+				if tostring(h) == cat_id then return nil end
+			end
+		end
+		if type(cfg.categoryOverrides) == "table" and type(cfg.categoryOverrides[cat_id]) == "table" then
+			return cfg.categoryOverrides[cat_id]
+		end
+		return PARENTAL.CATEGORIES[cat_id]
+	end
+	if type(cfg.customCategories) == "table" then
+		for _, custom in ipairs(cfg.customCategories) do
+			if type(custom) == "table" and tostring(custom.id) == cat_id and type(custom.domains) == "table" then
+				return custom.domains
+			end
+		end
+	end
+	return nil
+end
+
+function PARENTAL.validate(raw)
+	if type(raw) ~= "table" then return nil, "Invalid parental config JSON" end
+	local rules = {}
+	local seen_ids = {}
+	if type(raw.clientSchedules) == "table" then
+		for idx, item in ipairs(raw.clientSchedules) do
+			if type(item) ~= "table" then
+				return nil, "Invalid schedule entry at index " .. tostring(idx)
+			end
+			local mac = PARENTAL.normalize_mac(item.mac)
+			if not mac then
+				return nil, "Invalid MAC address in schedule #" .. tostring(idx)
+			end
+			local sh, sm = SCHED.parse_hhmm(item.startTime)
+			local eh, em = SCHED.parse_hhmm(item.endTime)
+			if not sh or not eh then
+				return nil, "Invalid start/end time (expected HH:MM) in schedule #" .. tostring(idx)
+			end
+			if (sh * 60 + sm) == (eh * 60 + em) then
+				return nil, "Start and end time cannot be identical in schedule #" .. tostring(idx)
+			end
+			local id = trim(tostring(item.id or "")):gsub("[^%w_%-]", "")
+			if id == "" or seen_ids[id] then
+				id = "rule-" .. tostring(os.time()) .. "-" .. tostring(idx)
+			end
+			seen_ids[id] = true
+			local label = trim(tostring(item.label or "")):gsub("[%c]", " ")
+			if #label > 64 then label = label:sub(1, 64) end
+			if label == "" then label = "Bedtime Schedule" end
+			local ov = math.floor(tonumber(item.overrideUntil) or 0)
+			if ov < 0 then ov = 0 end
+			rules[#rules + 1] = {
+				id = id,
+				mac = mac,
+				label = label,
+				enabled = (item.enabled ~= false),
+				days = SCHED.sanitize_days(item.days, { 0, 1, 2, 3, 4, 5, 6 }),
+				startTime = string.format("%02d:%02d", sh, sm),
+				endTime = string.format("%02d:%02d", eh, em),
+				overrideUntil = ov,
+			}
+		end
+	end
+
+	local domains = {}
+	local seen_dom = {}
+	if type(raw.blockedDomains) == "table" then
+		for _, dom_raw in ipairs(raw.blockedDomains) do
+			local d = PARENTAL.sanitize_domain(dom_raw)
+			if not d then
+				return nil, "Invalid domain name: " .. tostring(dom_raw)
+			end
+			if not seen_dom[d] then
+				seen_dom[d] = true
+				domains[#domains + 1] = d
+			end
+		end
+	end
+	if #domains > 200 then
+		return nil, "Custom domain blocklist is limited to 200 entries"
+	end
+	table.sort(domains)
+
+	local overrides = {}
+	local has_overrides = false
+	if type(raw.categoryOverrides) == "table" then
+		for cat_id, dom_list in pairs(raw.categoryOverrides) do
+			local cid = tostring(cat_id)
+			if PARENTAL.CATEGORIES[cid] and type(dom_list) == "table" then
+				local clean_list = {}
+				local seen_c = {}
+				for _, dom_raw in ipairs(dom_list) do
+					local d = PARENTAL.sanitize_domain(dom_raw)
+					if not d then
+						return nil, "Invalid domain in category " .. cid .. ": " .. tostring(dom_raw)
+					end
+					if not seen_c[d] then
+						seen_c[d] = true
+						clean_list[#clean_list + 1] = d
+					end
+				end
+				if #clean_list > 80 then
+					return nil, "Category " .. cid .. " is limited to 80 domains"
+				end
+				table.sort(clean_list)
+				overrides[cid] = clean_list
+				has_overrides = true
+			end
+		end
+	end
+
+	local custom_cats = {}
+	local custom_cat_map = {}
+	if type(raw.customCategories) == "table" then
+		for idx, item in ipairs(raw.customCategories) do
+			if type(item) ~= "table" then
+				return nil, "Invalid custom category at index " .. tostring(idx)
+			end
+			local cid = string.lower(trim(tostring(item.id or ""))):gsub("[^a-z0-9_%-]", "")
+			if #cid < 2 or #cid > 36 or PARENTAL.CATEGORIES[cid] or custom_cat_map[cid] then
+				cid = "custom_" .. tostring(os.time()) .. "_" .. tostring(idx)
+			end
+			local clabel = trim(tostring(item.label or "")):gsub("[%c]", " ")
+			if #clabel > 40 then clabel = clabel:sub(1, 40) end
+			if clabel == "" then
+				return nil, "Custom category #" .. tostring(idx) .. " requires a name"
+			end
+			local cdoms = {}
+			local seen_cd = {}
+			if type(item.domains) == "table" then
+				for _, dom_raw in ipairs(item.domains) do
+					local d = PARENTAL.sanitize_domain(dom_raw)
+					if not d then
+						return nil, "Invalid domain in custom category " .. clabel .. ": " .. tostring(dom_raw)
+					end
+					if not seen_cd[d] then
+						seen_cd[d] = true
+						cdoms[#cdoms + 1] = d
+					end
+				end
+			end
+			if #cdoms > 80 then
+				return nil, "Custom category " .. clabel .. " is limited to 80 domains"
+			end
+			table.sort(cdoms)
+			custom_cat_map[cid] = true
+			custom_cats[#custom_cats + 1] = {
+				id = cid,
+				label = clabel,
+				domains = cdoms,
+			}
+		end
+	end
+	if #custom_cats > 16 then
+		return nil, "Custom categories are limited to 16 groups"
+	end
+
+	local hidden_cats = {}
+	local hidden_map = {}
+	if type(raw.hiddenCategories) == "table" then
+		for _, h in ipairs(raw.hiddenCategories) do
+			local hs = tostring(h)
+			if PARENTAL.CATEGORIES[hs] and not hidden_map[hs] then
+				hidden_map[hs] = true
+				hidden_cats[#hidden_cats + 1] = hs
+			end
+		end
+	end
+
+	local cats = {}
+	local seen_cat = {}
+	if type(raw.enabledCategories) == "table" then
+		for _, c in ipairs(raw.enabledCategories) do
+			local cs = tostring(c)
+			if ((PARENTAL.CATEGORIES[cs] and not hidden_map[cs]) or custom_cat_map[cs]) and not seen_cat[cs] then
+				seen_cat[cs] = true
+				cats[#cats + 1] = cs
+			end
+		end
+	end
+
+	local result = {
+		clientSchedules = rules,
+		blockedDomains = domains,
+		enabledCategories = cats,
+		domainBlockingEnabled = (raw.domainBlockingEnabled == true),
+	}
+	if has_overrides then
+		result.categoryOverrides = overrides
+	end
+	if #custom_cats > 0 then
+		result.customCategories = custom_cats
+	end
+	if #hidden_cats > 0 then
+		result.hiddenCategories = hidden_cats
+	end
+	return result, nil
+end
+
+function PARENTAL.evaluate_runtime(cfg)
+	local now_ts = os.time()
+	local now_h = tonumber(run_cmd('date "+%H"')) or 0
+	local now_m = tonumber(run_cmd('date "+%M"')) or 0
+	local now_wday = tonumber(run_cmd('date "+%w"')) or 0
+	local now_min = now_h * 60 + now_m
+
+	local function day_in(d, days)
+		for _, x in ipairs(days or {}) do
+			if tonumber(x) == d then return true end
+		end
+		return false
+	end
+
+	local states = {}
+	local active_macs = {}
+	local active_seen = {}
+
+	for _, r in ipairs(cfg.clientSchedules or {}) do
+		local mac = r.mac
+		local st = states[mac] or {
+			mac = mac,
+			currentlyBlocked = false,
+			activeRuleIds = {},
+			overrideActive = false,
+			overrideUntil = 0,
+		}
+		local ov = tonumber(r.overrideUntil) or 0
+		if ov > now_ts then
+			st.overrideActive = true
+			if ov > st.overrideUntil then st.overrideUntil = ov end
+		end
+		if r.enabled and ov <= now_ts then
+			local sh, sm = SCHED.parse_hhmm(r.startTime)
+			local eh, em = SCHED.parse_hhmm(r.endTime)
+			if sh and eh then
+				local s_min, e_min = sh * 60 + sm, eh * 60 + em
+				local in_win = false
+				if s_min < e_min then
+					in_win = (now_min >= s_min and now_min < e_min) and day_in(now_wday, r.days)
+				elseif s_min > e_min then
+					if now_min >= s_min then
+						in_win = day_in(now_wday, r.days)
+					elseif now_min < e_min then
+						in_win = day_in((now_wday + 6) % 7, r.days)
+					end
+				end
+				if in_win then
+					st.currentlyBlocked = true
+					st.activeRuleIds[#st.activeRuleIds + 1] = r.id
+					if not active_seen[mac] then
+						active_seen[mac] = true
+						active_macs[#active_macs + 1] = mac
+					end
+				end
+			end
+		end
+		states[mac] = st
+	end
+
+	local eff_seen = {}
+	local eff_count = 0
+	if cfg.domainBlockingEnabled then
+		for _, c in ipairs(cfg.enabledCategories or {}) do
+			for _, dom in ipairs(PARENTAL.resolve_category_domains(cfg, c) or {}) do
+				if not eff_seen[dom] then eff_seen[dom] = true; eff_count = eff_count + 1 end
+			end
+		end
+		for _, dom in ipairs(cfg.blockedDomains or {}) do
+			if not eff_seen[dom] then eff_seen[dom] = true; eff_count = eff_count + 1 end
+		end
+	end
+
+	return {
+		source = "live",
+		config = cfg,
+		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+		serverTimestamp = now_ts,
+		activeBlockedMacs = active_macs,
+		clientStates = states,
+		effectiveDomainCount = eff_count,
+	}
+end
+
+function PARENTAL.sync_cron(cfg)
+	local has_enabled = false
+	for _, r in ipairs((cfg and cfg.clientSchedules) or {}) do
+		if r.enabled == true then has_enabled = true; break end
+	end
+	local cron_raw = read_file(CFG.CRONTAB_FILE) or ""
+	local kept = {}
+	for line in cron_raw:gmatch("[^\n]+") do
+		if not line:find("# dashboard%-parental") and not line:find("parental_reconcile") then
+			kept[#kept + 1] = line
+		end
+	end
+	if has_enabled then
+		kept[#kept + 1] = "* * * * * " .. CFG.SCHEDULE_RUNNER_BIN .. " parental_reconcile # dashboard-parental"
+	end
 	os.execute("mkdir -p /etc/crontabs")
 	write_file(CFG.CRONTAB_FILE, (#kept > 0 and (table.concat(kept, "\n") .. "\n") or ""))
 	os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
@@ -1951,6 +2315,9 @@ if action == "reconnect_wan" then
 end
 
 if action == "reboot_router" then
+	if read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		os.execute("lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " flush </dev/null >/dev/null 2>&1")
+	end
 	os.execute("(sleep 2; reboot) >/dev/null 2>&1 &")
 	send_json({ ok = true, message = "Router reboot scheduled in 2 seconds" })
 	os.exit(0)
@@ -1961,11 +2328,14 @@ if action == "export_backup" then
 	local cameras = read_json(CFG.CAMERAS_FILE) or {}
 	local alerts = read_json(CFG.ALERTS_FILE)
 	local schedules = read_json(CFG.SCHEDULES_FILE)
+	local parental = read_json(CFG.PARENTAL_FILE)
 	local known_devices = read_json(CFG.KNOWN_DEVICES_FILE)
 	local device_meta = read_json(CFG.DEVICE_META_FILE)
 	local client_policies = read_json(CFG.CLIENT_POLICIES_FILE)
 	local port_states = read_json(CFG.PORT_STATE_FILE)
 	local speedtest_history = read_json(CFG.SPEEDTEST_HISTORY_FILE)
+	local traffic_hist = read_json(CFG.TRAFFIC_HISTORY_FILE)
+	local traffic_quota = (type(traffic_hist) == "table" and type(traffic_hist.quota) == "table") and traffic_hist.quota or nil
 	local static_leases, _, ignored_hosts = read_dhcp_hosts()
 	local dhcp_acl = read_dhcp_access_control(nil, static_leases, ignored_hosts)
 	send_json({
@@ -1976,11 +2346,13 @@ if action == "export_backup" then
 		cameras = cameras,
 		alerts = alerts,
 		schedules = schedules,
+		parental = parental,
 		knownDevices = known_devices,
 		deviceMeta = device_meta,
 		clientPolicies = client_policies,
 		portStates = port_states,
 		speedtestHistory = speedtest_history,
+		trafficQuota = traffic_quota,
 		staticLeases = static_leases,
 		dhcpAcl = {
 			mode = dhcp_acl.mode,
@@ -2052,6 +2424,18 @@ if action == "import_backup" then
 		write_file(CFG.SPEEDTEST_HISTORY_FILE, fix_empty_arrays(cjson.encode(parsed.speedtestHistory)))
 		restored[#restored + 1] = "speedtestHistory"
 	end
+	if type(parsed.trafficQuota) == "table" then
+		if read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+			local qjson = cjson.encode(parsed.trafficQuota)
+			os.execute("printf '%s' " .. shell_quote(qjson) .. " | lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " save-quota >/dev/null 2>&1")
+		else
+			local th = read_json(CFG.TRAFFIC_HISTORY_FILE)
+			if type(th) ~= "table" then th = { version = 1, daily = {}, monthly = {}, clientsDaily = {}, clientsMonthly = {} } end
+			th.quota = parsed.trafficQuota
+			write_file(CFG.TRAFFIC_HISTORY_FILE, fix_empty_arrays(cjson.encode(th)))
+		end
+		restored[#restored + 1] = "trafficQuota"
+	end
 	if type(parsed.schedules) == "table" then
 		local valid_sched = SCHED.validate(parsed.schedules)
 		if valid_sched then
@@ -2061,6 +2445,17 @@ if action == "import_backup" then
 				os.execute("(lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " reconcile </dev/null >/dev/null 2>&1) &")
 			end
 			restored[#restored + 1] = "schedules"
+		end
+	end
+	if type(parsed.parental) == "table" then
+		local valid_par = PARENTAL.validate(parsed.parental)
+		if valid_par then
+			write_file(CFG.PARENTAL_FILE, fix_empty_arrays(cjson.encode(valid_par)))
+			PARENTAL.sync_cron(valid_par)
+			if read_file(CFG.SCHEDULE_RUNNER_BIN) then
+				os.execute("(lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " parental_reconcile --force </dev/null >/dev/null 2>&1) &")
+			end
+			restored[#restored + 1] = "parental"
 		end
 	end
 	if type(parsed.staticLeases) == "table" and #parsed.staticLeases > 0 then
@@ -2106,6 +2501,171 @@ if action == "import_backup" then
 	end
 	os.remove(CFG.PROBE_CACHE_FILE)
 	send_json({ ok = true, restored = restored })
+	os.exit(0)
+end
+
+if action == "get_parental" then
+	local raw_par = read_json(CFG.PARENTAL_FILE)
+	local cfg = (raw_par and PARENTAL.validate(raw_par)) or PARENTAL.defaults()
+	send_json(PARENTAL.evaluate_runtime(cfg))
+	os.exit(0)
+end
+
+if action == "save_parental" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok_b, parsed_b = pcall(cjson.decode, body)
+	if not ok_b or type(parsed_b) ~= "table" then
+		send_json({ ok = false, error = "Invalid parental controls JSON" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local valid_par, err = PARENTAL.validate(parsed_b)
+	if not valid_par then
+		send_json({ ok = false, error = err }, "400 Bad Request")
+		os.exit(0)
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.PARENTAL_FILE, fix_empty_arrays(cjson.encode(valid_par)))
+	PARENTAL.sync_cron(valid_par)
+	if read_file(CFG.SCHEDULE_RUNNER_BIN) then
+		os.execute("lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " parental_reconcile --force </dev/null >/dev/null 2>&1")
+	end
+	local rt = PARENTAL.evaluate_runtime(valid_par)
+	rt.ok = true
+	send_json(rt)
+	os.exit(0)
+end
+
+if action == "override_parental_client" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok_b, payload = pcall(cjson.decode, body)
+	if not ok_b or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = PARENTAL.normalize_mac(payload.mac)
+	if not mac then
+		send_json({ ok = false, error = "Valid MAC address is required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mins = math.floor(tonumber(payload.durationMinutes) or 0)
+	if mins < 0 or mins > 1440 then
+		send_json({ ok = false, error = "Override duration must be between 0 and 1440 minutes" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local raw_par = read_json(CFG.PARENTAL_FILE)
+	local cfg = (raw_par and PARENTAL.validate(raw_par)) or PARENTAL.defaults()
+	local ov_until = mins > 0 and (os.time() + mins * 60) or 0
+	local matched = 0
+	for _, r in ipairs(cfg.clientSchedules or {}) do
+		if r.mac == mac then
+			r.overrideUntil = ov_until
+			matched = matched + 1
+		end
+	end
+	if matched == 0 then
+		send_json({ ok = false, error = "No parental schedule found for " .. mac }, "404 Not Found")
+		os.exit(0)
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.PARENTAL_FILE, fix_empty_arrays(cjson.encode(cfg)))
+	os.execute("sync")
+	if read_file(CFG.SCHEDULE_RUNNER_BIN) then
+		os.execute("lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " parental_reconcile --force </dev/null >/dev/null 2>&1")
+	end
+	local rt = PARENTAL.evaluate_runtime(cfg)
+	rt.ok = true
+	rt.mac = mac
+	rt.overrideUntil = ov_until
+	send_json(rt)
+	os.exit(0)
+end
+
+if action == "get_traffic_history" then
+	if not read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		send_json({
+			ok = false,
+			error = "Traffic collector (" .. CFG.TRAFFIC_COLLECTOR_BIN .. ") is not installed on the router. Deploy it via deploy/install-ruijie.sh.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local out = run_cmd("lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " dump </dev/null 2>/dev/null")
+	local ok_t, parsed_t = pcall(cjson.decode, out)
+	if ok_t and type(parsed_t) == "table" then
+		send_json(parsed_t)
+	else
+		send_json({ ok = false, error = "Failed to read WAN & per-client traffic history" }, "500 Internal Server Error")
+	end
+	os.exit(0)
+end
+
+if action == "save_traffic_quota" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local ok_b, parsed_b = pcall(cjson.decode, body)
+	if not ok_b or type(parsed_b) ~= "table" then
+		send_json({ ok = false, error = "Invalid quota JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local limit_gb = tonumber(parsed_b.monthlyLimitGb)
+	local reset_day = tonumber(parsed_b.resetDay)
+	local warn_pct = tonumber(parsed_b.warnPercent)
+	if limit_gb and (limit_gb < 1 or limit_gb > 1000000) then
+		send_json({ ok = false, error = "Monthly FUP limit must be between 1 GB and 1,000,000 GB" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if reset_day and (reset_day < 1 or reset_day > 28 or math.floor(reset_day) ~= reset_day) then
+		send_json({ ok = false, error = "Billing cycle reset day must be an integer between 1 and 28" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if warn_pct and (warn_pct < 50 or warn_pct > 99) then
+		send_json({ ok = false, error = "Warning threshold must be between 50% and 99%" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if not read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		send_json({
+			ok = false,
+			error = "Traffic collector (" .. CFG.TRAFFIC_COLLECTOR_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local out = run_cmd("printf '%s' " .. shell_quote(body) .. " | lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " save-quota 2>/dev/null")
+	os.execute("sync")
+	local ok_r, res_r = pcall(cjson.decode, out)
+	if ok_r and type(res_r) == "table" and res_r.ok == true then
+		send_json(res_r)
+	else
+		send_json({ ok = false, error = (type(res_r) == "table" and res_r.error) or "Failed to save FUP quota settings" }, "500 Internal Server Error")
+	end
+	os.exit(0)
+end
+
+if action == "reset_traffic_history" then
+	if not read_file(CFG.TRAFFIC_COLLECTOR_BIN) then
+		send_json({
+			ok = false,
+			error = "Traffic collector (" .. CFG.TRAFFIC_COLLECTOR_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local scope = "all"
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if len > 0 then
+		local body = io.stdin:read(len) or ""
+		local ok_b, parsed_b = pcall(cjson.decode, body)
+		if ok_b and type(parsed_b) == "table" and (parsed_b.scope == "wan" or parsed_b.scope == "clients" or parsed_b.scope == "all") then
+			scope = parsed_b.scope
+		end
+	end
+	local out = run_cmd("lua " .. shell_quote(CFG.TRAFFIC_COLLECTOR_BIN) .. " reset " .. scope .. " </dev/null 2>/dev/null")
+	os.execute("sync")
+	local ok_r, res_r = pcall(cjson.decode, out)
+	if ok_r and type(res_r) == "table" and res_r.ok == true then
+		send_json(res_r)
+	else
+		send_json({ ok = false, error = "Failed to reset traffic history" }, "500 Internal Server Error")
+	end
 	os.exit(0)
 end
 
@@ -3355,10 +3915,74 @@ for _, c in ipairs(overview_clients) do
 	c.isCurrentAdmin = (admin_key ~= "" and key == admin_key) or (dhcp_acl.adminIp ~= nil and c.ip == dhcp_acl.adminIp)
 end
 
+local function update_telemetry_history(cpu_pct, temp_c, rx_mbps, tx_mbps, mem_pct)
+	local now_ts = os.time()
+	local hist = read_json(CFG.TELEMETRY_HISTORY_FILE)
+	if type(hist) ~= "table" then hist = {} end
+	local clean = {}
+	for _, pt in ipairs(hist) do
+		if type(pt) == "table" and type(pt.time) == "string" then
+			clean[#clean + 1] = {
+				time = pt.time,
+				ts = tonumber(pt.ts) or 0,
+				cpu = tonumber(pt.cpu) or 0,
+				temp = tonumber(pt.temp) or 0,
+				rxMbps = tonumber(pt.rxMbps) or 0,
+				txMbps = tonumber(pt.txMbps) or 0,
+				memPercent = tonumber(pt.memPercent) or 0,
+			}
+		end
+	end
+	local sample = {
+		time = os.date("%H:%M:%S", now_ts),
+		ts = now_ts,
+		cpu = tonumber(string.format("%.1f", tonumber(cpu_pct) or 0)),
+		temp = tonumber(string.format("%.1f", tonumber(temp_c) or 0)),
+		rxMbps = tonumber(string.format("%.2f", tonumber(rx_mbps) or 0)),
+		txMbps = tonumber(string.format("%.2f", tonumber(tx_mbps) or 0)),
+		memPercent = round_int(mem_pct),
+	}
+	if #clean > 0 and (now_ts - (tonumber(clean[#clean].ts) or 0)) < 2 then
+		clean[#clean] = sample
+	else
+		clean[#clean + 1] = sample
+	end
+	while #clean > CFG.TELEMETRY_MAX_SAMPLES do
+		table.remove(clean, 1)
+	end
+	local tmp_path = CFG.TELEMETRY_HISTORY_FILE .. ".tmp"
+	if write_file(tmp_path, fix_empty_arrays(cjson.encode(clean))) then
+		os.rename(tmp_path, CFG.TELEMETRY_HISTORY_FILE)
+	end
+	return clean
+end
+
+local sys_temp_c = read_temp_c()
+local sys_cpu_pct = read_cpu_percent()
+local mem_info = read_memory(sys_info)
+local mem_pct = 0
+if type(mem_info) == "table" and (tonumber(mem_info.totalMb) or 0) > 0 then
+	mem_pct = ((tonumber(mem_info.usedMb) or 0) / tonumber(mem_info.totalMb)) * 100
+end
+local wan_rx_mbps, wan_tx_mbps = 0, 0
+for _, ifc in ipairs(ifaces) do
+	if ifc.id == "wan" then
+		wan_rx_mbps = tonumber(ifc.rxMbps) or 0
+		wan_tx_mbps = tonumber(ifc.txMbps) or 0
+		break
+	end
+end
+if wan_rx_mbps == 0 and wan_tx_mbps == 0 and #ifaces > 0 then
+	wan_rx_mbps = tonumber(ifaces[1].rxMbps) or 0
+	wan_tx_mbps = tonumber(ifaces[1].txMbps) or 0
+end
+local telemetry_history = update_telemetry_history(sys_cpu_pct, sys_temp_c, wan_rx_mbps, wan_tx_mbps, mem_pct)
+
 local payload = {
 	source = "live",
 	isp = read_isp(),
 	ispHealth = probe_isp_health(net_dump, force_probe),
+	telemetryHistory = telemetry_history,
 	system = {
 		hostname = sys_board.hostname or "OpenWrt",
 		model = model_name,
@@ -3367,14 +3991,14 @@ local payload = {
 		kernelVersion = sys_board.kernel or run_cmd("uname -r"),
 		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
 		uptimeSeconds = sys_info.uptime or 0,
-		temperatureC = read_temp_c(),
+		temperatureC = sys_temp_c,
 		thermalZones = read_thermal_zones(),
-		cpuUsagePercent = read_cpu_percent(),
+		cpuUsagePercent = sys_cpu_pct,
 		cpuCores = cpu_cores,
 		loadAverage = load_avg,
 		routerIp = router_ip,
 	},
-	memory = read_memory(sys_info),
+	memory = mem_info,
 	storage = read_storage(),
 	interfaces = ifaces,
 	switchPorts = read_switch_ports(),

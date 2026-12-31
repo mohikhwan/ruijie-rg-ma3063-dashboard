@@ -9,6 +9,8 @@ import type {
   DhcpClient,
   IpCamera,
   NavSection,
+  ParentalConfig,
+  ParentalResponse,
   TelemetryPoint,
   ThemeMode,
 } from './types/dashboard'
@@ -19,12 +21,14 @@ import {
   checkDashboardUpdate,
   exportDashboardBackup,
   fetchDashboardSnapshot,
+  fetchParentalConfig,
   importDashboardBackup,
   loadLocalCameras,
   loadLocalServers,
   loadSettings,
   loginToRouter,
   logoutFromRouter,
+  overrideParentalClient,
   persistCamerasToBackend,
   persistServersToBackend,
   pingIpAddress,
@@ -34,6 +38,7 @@ import {
   releaseRouterRam,
   removeDhcpBlacklist,
   saveClientDeviceMeta,
+  saveParentalConfig,
   saveSettings,
   setClientBandwidthLimit,
   setClientBlockPolicy,
@@ -47,7 +52,8 @@ import {
   whitelistAllDhcpClients,
 } from './services/api'
 import type { SaveDeviceMetaPayload } from './services/api'
-import { generateFallbackSnapshot } from './services/mockData'
+import { generateFallbackParentalResponse, generateFallbackSnapshot } from './services/mockData'
+import { getClientDisplayName } from './utils/deviceIcons'
 import {
   ALERT_HISTORY_STORAGE_KEY,
   deriveActiveAlerts,
@@ -70,6 +76,9 @@ const CamerasView = lazy(() =>
 const NetworkView = lazy(() =>
   import('./components/NetworkView').then((m) => ({ default: m.NetworkView }))
 )
+const ParentalControlsPanel = lazy(() =>
+  import('./components/ParentalControlsPanel').then((m) => ({ default: m.ParentalControlsPanel }))
+)
 const SystemView = lazy(() =>
   import('./components/SystemView').then((m) => ({ default: m.SystemView }))
 )
@@ -82,7 +91,33 @@ const SettingsView = lazy(() =>
 
 const THEME_STORAGE_KEY = 'ruijie_dashboard_theme_v1'
 const SIDEBAR_COLLAPSED_KEY = 'ruijie_dashboard_sidebar_collapsed_v1'
-const MAX_HISTORY = 24
+const TELEMETRY_HISTORY_STORAGE_KEY = 'ruijie_dashboard_telemetry_history_v1'
+const MAX_HISTORY = 30
+
+function loadCachedTelemetryHistory(routerUrl: string): TelemetryPoint[] {
+  try {
+    const raw = sessionStorage.getItem(TELEMETRY_HISTORY_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as { routerUrl?: string; points?: unknown }
+    if (parsed.routerUrl !== routerUrl || !Array.isArray(parsed.points)) return []
+    return parsed.points
+      .filter((pt): pt is TelemetryPoint => Boolean(pt && typeof (pt as TelemetryPoint).time === 'string'))
+      .slice(-MAX_HISTORY)
+  } catch {
+    return []
+  }
+}
+
+function saveCachedTelemetryHistory(routerUrl: string, points: TelemetryPoint[]): void {
+  try {
+    sessionStorage.setItem(
+      TELEMETRY_HISTORY_STORAGE_KEY,
+      JSON.stringify({ routerUrl, points: points.slice(-MAX_HISTORY) })
+    )
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export const App: React.FC = () => {
   const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>(
@@ -96,7 +131,9 @@ export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot>(() =>
     generateFallbackSnapshot(loadLocalServers(), loadLocalCameras())
   )
-  const [history, setHistory] = useState<TelemetryPoint[]>([])
+  const [history, setHistory] = useState<TelemetryPoint[]>(() =>
+    loadCachedTelemetryHistory(loadSettings().routerUrl)
+  )
   const [liveError, setLiveError] = useState<string | undefined>()
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [releasingRam, setReleasingRam] = useState(false)
@@ -113,6 +150,18 @@ export const App: React.FC = () => {
     loadAlertHistory()
   )
   const [notificationsTab, setNotificationsTab] = useState<'settings' | 'history'>('settings')
+  const [parental, setParental] = useState<ParentalResponse>(() =>
+    generateFallbackParentalResponse()
+  )
+  const [parentalBusy, setParentalBusy] = useState(false)
+  const [parentalNotice, setParentalNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(
+    null
+  )
+  const [parentalModalRequest, setParentalModalRequest] = useState<{
+    mac: string
+    label?: string
+    nonce: number
+  } | null>(null)
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
@@ -160,6 +209,93 @@ export const App: React.FC = () => {
   const serverMutationVersionRef = useRef(0)
   const cameraMutationVersionRef = useRef(0)
   const [updateInfo, setUpdateInfo] = useState<DashboardUpdateInfo | null>(null)
+
+  const refreshParental = useCallback(async () => {
+    const next = await fetchParentalConfig(settingsRef.current)
+    setParental(next)
+  }, [])
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return
+    void refreshParental()
+    const timer = setInterval(() => {
+      void refreshParental()
+    }, 30_000)
+    return () => clearInterval(timer)
+  }, [authState, refreshParental, settings])
+
+  const handleSaveParental = useCallback(
+    async (nextCfg: ParentalConfig): Promise<boolean> => {
+      setParentalBusy(true)
+      setParentalNotice(null)
+      const res = await saveParentalConfig(
+        settingsRef.current,
+        nextCfg,
+        parental.source === 'fallback'
+      )
+      if (res.ok) {
+        if (res.response) {
+          setParental(res.response)
+        } else {
+          await refreshParental()
+        }
+        setParentalNotice({
+          tone: 'ok',
+          text:
+            parental.source === 'fallback'
+              ? 'Parental controls updated in local preview mode.'
+              : 'Parental controls saved — firewall schedules & dnsmasq blocklist synced.',
+        })
+        setParentalBusy(false)
+        return true
+      }
+      setParentalNotice({ tone: 'err', text: res.error || 'Failed to save parental controls.' })
+      setParentalBusy(false)
+      return false
+    },
+    [parental.source, refreshParental]
+  )
+
+  const handleOverrideParental = useCallback(
+    async (mac: string, durationMinutes: number): Promise<boolean> => {
+      setParentalBusy(true)
+      setParentalNotice(null)
+      const res = await overrideParentalClient(
+        settingsRef.current,
+        { mac, durationMinutes },
+        parental.source === 'fallback'
+      )
+      if (res.ok) {
+        if (res.response) {
+          setParental(res.response)
+        } else {
+          await refreshParental()
+        }
+        setParentalNotice({
+          tone: 'ok',
+          text:
+            durationMinutes > 0
+              ? `Temporarily allowed ${mac} for ${durationMinutes} minutes.`
+              : `Resumed recurring bedtime schedule for ${mac}.`,
+        })
+        setParentalBusy(false)
+        return true
+      }
+      setParentalNotice({ tone: 'err', text: res.error || 'Failed to update schedule override.' })
+      setParentalBusy(false)
+      return false
+    },
+    [parental.source, refreshParental]
+  )
+
+  const handleOpenParentalScheduleForClient = useCallback((client: DhcpClient) => {
+    setParentalModalRequest({
+      mac: client.mac,
+      label: getClientDisplayName(client),
+      nonce: Date.now(),
+    })
+    setSection('parental')
+  }, [])
 
   useEffect(() => {
     if (authState !== 'authenticated') return
@@ -302,21 +438,31 @@ export const App: React.FC = () => {
       })
       setServers(finalSnapshot.servers)
       setCameras(finalSnapshot.cameras)
-      const wan = finalSnapshot.interfaces.find((i) => i.id === 'wan') ?? finalSnapshot.interfaces[0]
-      const memPct = Math.round(
-        (finalSnapshot.memory.usedMb / Math.max(finalSnapshot.memory.totalMb, 1)) * 100
-      )
-      setHistory((prev) => [
-        ...prev.slice(-(MAX_HISTORY - 1)),
-        {
+      const routerKey = settingsRef.current.routerUrl
+      if (Array.isArray(finalSnapshot.telemetryHistory) && finalSnapshot.telemetryHistory.length > 0) {
+        const nextHistory = finalSnapshot.telemetryHistory.slice(-MAX_HISTORY)
+        setHistory(nextHistory)
+        saveCachedTelemetryHistory(routerKey, nextHistory)
+      } else {
+        const wan =
+          finalSnapshot.interfaces.find((i) => i.id === 'wan') ?? finalSnapshot.interfaces[0]
+        const memPct = Math.round(
+          (finalSnapshot.memory.usedMb / Math.max(finalSnapshot.memory.totalMb, 1)) * 100
+        )
+        const nextPoint: TelemetryPoint = {
           time: new Date().toLocaleTimeString(),
           cpu: finalSnapshot.system.cpuUsagePercent,
           temp: finalSnapshot.system.temperatureC,
           rxMbps: wan?.rxMbps ?? 0,
           txMbps: wan?.txMbps ?? 0,
           memPercent: memPct,
-        },
-      ])
+        }
+        setHistory((prev) => {
+          const nextHistory = [...prev.slice(-(MAX_HISTORY - 1)), nextPoint]
+          saveCachedTelemetryHistory(routerKey, nextHistory)
+          return nextHistory
+        })
+      }
     }
 
     setSelectedServer((curr) => {
@@ -866,6 +1012,8 @@ export const App: React.FC = () => {
         totalServers={snapshot.servers.length}
         onlineCameras={onlineCameraCount}
         totalCameras={snapshot.cameras.length}
+        activeClients={snapshot.clients.filter((c) => c.active).length}
+        totalClients={snapshot.clients.length}
         source={snapshot.source}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
@@ -877,6 +1025,7 @@ export const App: React.FC = () => {
         updateInfo={updateInfo}
         onOpenSystemUpdate={() => setSection('system')}
         unreadAlertsCount={unreadAlertsCount}
+        activeParentalBlockedCount={parental.activeBlockedMacs.length}
       />
 
       <main
@@ -930,7 +1079,7 @@ export const App: React.FC = () => {
               }
               onReleaseRam={handleReleaseRam}
               releasingRam={releasingRam}
-              onOpenNetworkPage={() => setSection('network')}
+              onOpenNetworkPage={() => setSection('clients')}
               onOpenServersPage={(openAdd) => {
                 if (openAdd) setOpenAddServerRequest(true)
                 setSection('servers')
@@ -1004,12 +1153,15 @@ export const App: React.FC = () => {
               />
             )}
 
-            {section === 'network' && (
+            {(section === 'network' || section === 'clients') && (
               <NetworkView
+                viewMode={section}
                 snapshot={snapshot}
                 history={history}
                 settings={settings}
                 searchQuery={searchQuery}
+                parental={parental}
+                onOpenParentalSchedule={handleOpenParentalScheduleForClient}
                 onTrustDevice={handleTrustDevice}
                 onUntrustDevice={handleUntrustDevice}
                 onTrustAllDevices={handleTrustAllDevices}
@@ -1024,6 +1176,21 @@ export const App: React.FC = () => {
                 onToggleInterface={handleToggleInterface}
                 onSetClientLimit={handleSetClientLimit}
                 onSetClientBlock={handleSetClientBlock}
+              />
+            )}
+
+            {section === 'parental' && (
+              <ParentalControlsPanel
+                parental={parental}
+                clients={snapshot.clients}
+                routerLocalTime={snapshot.system.localTime}
+                searchQuery={searchQuery}
+                busy={parentalBusy}
+                notice={parentalNotice}
+                onSaveConfig={handleSaveParental}
+                onOverrideClient={handleOverrideParental}
+                externalModalRequest={parentalModalRequest}
+                onClearExternalRequest={() => setParentalModalRequest(null)}
               />
             )}
 

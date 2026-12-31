@@ -3,6 +3,8 @@ export type NavSection =
   | 'servers'
   | 'cameras'
   | 'network'
+  | 'clients'
+  | 'parental'
   | 'system'
   | 'notifications'
   | 'settings'
@@ -203,6 +205,8 @@ export interface ClientControlStatus {
   fastPathMode?: string
   appliedRules?: number
   blockedCount: number
+  scheduledBlockedCount?: number
+  scheduledBlockedMacs?: string[]
   limitedCount: number
   appliedAt?: string
 }
@@ -348,6 +352,7 @@ export interface DashboardSnapshot {
   fetchedAt: string
   isp: IspInfo
   ispHealth?: IspHealthInfo
+  telemetryHistory?: TelemetryPoint[]
   system: RouterSystemInfo
   memory: MemoryInfo
   storage: StorageMount[]
@@ -383,6 +388,7 @@ export type AlertTemplateKey =
   | 'wan_ip_changed'
   | 'isp_degraded'
   | 'isp_recovered'
+  | 'wan_fup_warning'
   | 'unknown_device_joined'
   | 'unknown_device_left'
 
@@ -485,4 +491,160 @@ export interface DashboardSettings {
   pollIntervalMs: number
   hidePublicIp: boolean
   quickApps: QuickAppLink[]
+}
+
+export interface TrafficQuotaConfig {
+  enabled: boolean
+  monthlyLimitGb: number
+  resetDay: number
+  warnPercent: number
+  alertEnabled: boolean
+  lastAlertCycle?: string
+}
+
+export interface WanHourlyPoint {
+  hour: string // "00".."23"
+  rxBytes: number
+  txBytes: number
+}
+
+export interface WanDailyPoint {
+  date: string
+  rxBytes: number
+  txBytes: number
+}
+
+export interface WanMonthlyPoint {
+  month: string
+  rxBytes: number
+  txBytes: number
+}
+
+export interface ClientDirectoryEntry {
+  mac: string
+  hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  ip: string
+  active: boolean
+  trusted?: boolean
+  connectionType?: 'wifi' | 'lan'
+  band?: string
+  port?: number
+}
+
+export interface TrafficCycleSummary {
+  cycleStart: string
+  cycleEnd: string
+  daysElapsed: number
+  totalDays: number
+  todayRxBytes: number
+  todayTxBytes: number
+  todayTotalBytes: number
+  cycleRxBytes: number
+  cycleTxBytes: number
+  cycleTotalBytes: number
+  dailyAvgBytes: number
+  projectedBytes: number
+  quotaPercent: number
+}
+
+export type ClientTrafficPeriod = 'hourly' | 'daily' | 'weekly' | 'monthly'
+
+export interface ClientTrafficEntry {
+  mac: string
+  hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  ip: string
+  active: boolean
+  trusted?: boolean
+  connectionType?: 'wifi' | 'lan'
+  band?: string
+  port?: number
+  rxBytes: number
+  txBytes: number
+  totalBytes: number
+  sharePercent: number
+}
+
+export interface ClientAccountingMeta {
+  engine: string
+  offloadDetected: boolean
+  offloadType?: string
+  offloadNote?: string
+  trackedClients: number
+  dailyDate: string
+  weeklyRange: { start: string; end: string }
+  monthlyMonth: string
+}
+
+export interface TrafficHistoryResponse {
+  source: 'live' | 'fallback'
+  wanDevice: string
+  updatedAt: string
+  lastFlushedAt: string
+  quota: TrafficQuotaConfig
+  summary: TrafficCycleSummary
+  hourlyByDate?: Record<string, WanHourlyPoint[]>
+  daily: WanDailyPoint[]
+  monthly: WanMonthlyPoint[]
+  clients: {
+    daily: ClientTrafficEntry[]
+    weekly: ClientTrafficEntry[]
+    monthly: ClientTrafficEntry[]
+  }
+  clientDirectory?: Record<string, ClientDirectoryEntry>
+  clientsHourly?: Record<string, Record<string, Record<string, [number, number]>>>
+  clientsByDate?: Record<string, Record<string, [number, number]>>
+  clientsByMonth?: Record<string, Record<string, [number, number]>>
+  clientAccounting: ClientAccountingMeta
+}
+
+export type BuiltinParentalCategoryId = 'social_video' | 'gaming_portals' | 'streaming' | 'adult_safe'
+export type ParentalCategoryId = BuiltinParentalCategoryId | string
+
+export interface ParentalCustomCategory {
+  id: string
+  label: string
+  domains: string[]
+}
+
+export interface ParentalClientSchedule {
+  id: string
+  mac: string
+  label: string
+  enabled: boolean
+  days: number[]
+  startTime: string
+  endTime: string
+  overrideUntil: number
+}
+
+export interface ParentalConfig {
+  clientSchedules: ParentalClientSchedule[]
+  blockedDomains: string[]
+  enabledCategories: ParentalCategoryId[]
+  domainBlockingEnabled: boolean
+  categoryOverrides?: Record<string, string[]>
+  customCategories?: ParentalCustomCategory[]
+  hiddenCategories?: BuiltinParentalCategoryId[]
+}
+
+export interface ParentalClientRuntimeState {
+  mac: string
+  currentlyBlocked: boolean
+  activeRuleIds: string[]
+  overrideActive: boolean
+  overrideUntil: number
+}
+
+export interface ParentalResponse {
+  source: 'live' | 'fallback'
+  config: ParentalConfig
+  localTime: string
+  serverTimestamp: number
+  activeBlockedMacs: string[]
+  clientStates: Record<string, ParentalClientRuntimeState>
+  effectiveDomainCount: number
 }

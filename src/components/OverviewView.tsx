@@ -330,7 +330,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </div>
                 <span className="text-[11px] text-slate-400">Live WAN</span>
               </div>
-              <DualThroughputChart rxValues={rxSeries} txValues={txSeries} height={48} />
+              <DualThroughputChart
+                rxValues={rxSeries}
+                txValues={txSeries}
+                times={history.map((h) => h.time)}
+                height={48}
+              />
             </div>
           </section>
 
@@ -802,19 +807,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
               {rootMount && (
                 <div className="mt-2.5">
-                  <div className="mb-1 flex items-center justify-between text-[10px]">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-500"
+                      style={{ width: `${rootMount.percent}%` }}
+                    />
+                  </div>
+                  <div className="mt-2 flex items-center justify-between text-[10px]">
                     <span className="text-slate-500 dark:text-slate-400">
                       Root <span className="font-mono-tabular">({rootMount.mount})</span>
                     </span>
                     <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
                       {rootMount.usedGb}/{rootMount.totalGb} GB
                     </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-500"
-                      style={{ width: `${rootMount.percent}%` }}
-                    />
                   </div>
                 </div>
               )}

@@ -71,8 +71,16 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     subtitle: 'LAN IP cameras, RTSP/ONVIF streams & live reachability',
   },
   network: {
-    title: 'Network & Connected Clients',
-    subtitle: 'WAN (PPPoE) / LAN Bridge interfaces and active DHCP leases',
+    title: 'Network Monitoring',
+    subtitle: 'ISP health, real-time WAN traffic, bandwidth history, speedtest & interfaces',
+  },
+  clients: {
+    title: 'Clients',
+    subtitle: 'Connected WiFi & LAN devices, bandwidth usage, static DHCP & access control',
+  },
+  parental: {
+    title: 'Parental Controls & DNS Filter',
+    subtitle: 'Per-client bedtime/study WAN schedules & global dnsmasq domain blocking',
   },
   system: {
     title: 'System Processes & Logs',
@@ -679,7 +687,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     key={`${c.ip}-${c.mac}`}
                     type="button"
                     onClick={() => {
-                      onSelectSection('network')
+                      onSelectSection('clients')
                       setDropdownOpen(false)
                     }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"

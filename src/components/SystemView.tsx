@@ -727,7 +727,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
                 Backup &amp; Restore Configuration
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Full JSON backup of servers, cameras, alerts, schedules, DHCP bindings &amp; ACL, device aliases, bandwidth limits, port states &amp; UI settings
+                Full JSON backup of servers, cameras, alerts, schedules, parental controls, ISP FUP quota, DHCP bindings &amp; ACL, device aliases, bandwidth limits, port states &amp; UI settings
               </p>
             </div>
           </div>

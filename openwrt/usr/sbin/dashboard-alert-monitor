@@ -13,6 +13,7 @@ local CAMERAS_FILE = "/etc/dashboard/cameras.json"
 local KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json"
 local DEVICE_META_FILE = "/etc/dashboard/device-meta.json"
 local WAN_EVENTS_FILE = "/etc/dashboard/wan-events.json"
+local TRAFFIC_COLLECTOR_BIN = "/usr/sbin/dashboard-traffic-collector"
 local WAN_STATE_FILE = "/tmp/dashboard-wan-state.json"
 local ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json"
 local ISP_HISTORY_FILE = "/tmp/dashboard-isp-history.json"
@@ -190,6 +191,10 @@ local DEFAULT_TEMPLATES = {
 		enabled = true,
 		body = "🟢 📶 <b>ISP Health Recovered</b>\n• Latency: <code>{{avg_ms}}ms</code> · Loss: <code>{{loss}}%</code> · Duration: {{downtime}}",
 	},
+	wan_fup_warning = {
+		enabled = true,
+		body = "🟠 📊 <b>ISP FUP Quota Warning</b>\n• Usage: <code>{{used_gb}} GB / {{limit_gb}} GB</code> (<code>{{percent}}%</code>)\n• Cycle: {{cycle_start}} → {{cycle_end}}\n• Projected: <code>{{projected_gb}} GB</code>",
+	},
 	unknown_device_joined = {
 		enabled = true,
 		body = "🔵 🛡️ <b>New Unknown Device</b>\n• Host: {{hostname}}\n• IP: <code>{{ip}}</code> · MAC: <code>{{mac}}</code>\n• Link: {{connection}}",
@@ -207,6 +212,7 @@ local TEMPLATE_SEVERITY = {
 	camera_offline = "alert",
 	wan_down = "alert",
 	isp_degraded = "warning",
+	wan_fup_warning = "warning",
 	unknown_device_joined = "info",
 	wan_ip_changed = "info",
 	unknown_device_left = "info",
@@ -469,6 +475,12 @@ if arg[1] == "--test" then
 		avg_ms = "142.5",
 		jitter_ms = "28.3",
 		loss = "25",
+		used_gb = "842.6",
+		limit_gb = "1000",
+		percent = "84.3",
+		cycle_start = "2026-12-01",
+		cycle_end = "2026-12-31",
+		projected_gb = "1085.4",
 	})
 
 	local header_txt = templates.header.enabled and render_for_provider(templates.header.body, sample_vars, provider, parse_mode) or ""
@@ -506,6 +518,10 @@ if arg[1] == "--test" then
 end
 
 if not cfg.enabled then
+	-- Even when webhook alerts are paused, keep WAN & per-client RAM traffic sampling fresh
+	if read_file(TRAFFIC_COLLECTOR_BIN) then
+		os.execute("lua " .. shell_quote(TRAFFIC_COLLECTOR_BIN) .. " sample </dev/null >/dev/null 2>&1")
+	end
 	os.exit(0)
 end
 
@@ -719,6 +735,27 @@ if wan_up then
 			jitter_ms = string.format("%.1f", avg_jit),
 			loss = tostring(avg_loss),
 		})
+	end
+end
+
+-- 2c. Sample WAN & per-client bandwidth deltas and check one-time ISP FUP quota warning
+local fup_alert_cycle_to_mark = nil
+if read_file(TRAFFIC_COLLECTOR_BIN) then
+	local fup_raw = run_cmd("lua " .. shell_quote(TRAFFIC_COLLECTOR_BIN) .. " fup-status </dev/null 2>/dev/null")
+	if fup_raw ~= "" then
+		local ok_fup, fup = pcall(cjson.decode, fup_raw)
+		if ok_fup and type(fup) == "table" and fup.shouldAlert == true then
+			emit_template("wan_fup_warning", {
+				used_gb = tostring(fup.usedGb or "0"),
+				limit_gb = tostring(fup.limitGb or "1000"),
+				percent = tostring(fup.percent or "0"),
+				threshold = tostring(fup.warnPercent or "80"),
+				cycle_start = tostring(fup.cycleStart or ""),
+				cycle_end = tostring(fup.cycleEnd or ""),
+				projected_gb = tostring(fup.projectedGb or "0"),
+			})
+			fup_alert_cycle_to_mark = tostring(fup.cycleStart or "")
+		end
 	end
 end
 
@@ -1009,5 +1046,8 @@ if #rendered_blocks > 0 then
 	local header_txt = templates.header.enabled and render_for_provider(templates.header.body, global_vars, provider, parse_mode) or ""
 	local footer_txt = templates.footer.enabled and render_for_provider(templates.footer.body, global_vars, provider, parse_mode) or ""
 	local sev = pick_batch_severity(batch_severities)
-	send_notification(cfg, rendered_blocks, header_txt, footer_txt, sev)
+	local sent_ok = send_notification(cfg, rendered_blocks, header_txt, footer_txt, sev)
+	if sent_ok and fup_alert_cycle_to_mark and fup_alert_cycle_to_mark ~= "" and read_file(TRAFFIC_COLLECTOR_BIN) then
+		os.execute("lua " .. shell_quote(TRAFFIC_COLLECTOR_BIN) .. " mark-fup-alerted " .. shell_quote(fup_alert_cycle_to_mark) .. " </dev/null >/dev/null 2>&1")
+	end
 end
