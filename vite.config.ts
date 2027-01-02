@@ -15,7 +15,7 @@ function compareSemver(a: string, b: string): number {
 }
 
 function readAppVersion(): string {
-  let pkgVer = '0.2.0'
+  let pkgVer = '0.3.0'
   try {
     const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
       version?: string
