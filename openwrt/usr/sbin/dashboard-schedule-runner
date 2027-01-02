@@ -263,27 +263,40 @@ local function apply_wifi(turn_on, bands_csv)
 	local buckets, dev_buckets = discover_wifi_interfaces()
 	local touched = {}
 	local action_word = turn_on and "up" or "down"
+	local guest_guard_failed = false
+
+	-- Fail-closed: verify guest isolation rules BEFORE bringing guest interface up
+	if turn_on and selected["guest"] and read_file("/usr/sbin/dashboard-wifi-manager") then
+		local guard_out = run_cmd("lua /usr/sbin/dashboard-wifi-manager guard </dev/null 2>/dev/null")
+		local ok_dec, guard_res = pcall(cjson.decode, guard_out)
+		if not (ok_dec and type(guard_res) == "table" and guard_res.ok == true) then
+			guest_guard_failed = true
+			for _, ifname in ipairs(buckets["guest"] or {}) do
+				os.execute("ifconfig " .. shell_quote(ifname) .. " down >/dev/null 2>&1")
+			end
+			log_msg("Guest Wi-Fi kept off during schedule wake-up: isolation guard failed")
+		end
+	end
 
 	for band in pairs(selected) do
-		for _, ifname in ipairs(buckets[band] or {}) do
-			os.execute("ifconfig " .. shell_quote(ifname) .. " " .. action_word .. " >/dev/null 2>&1")
-			touched[#touched + 1] = ifname
+		if not (turn_on and band == "guest" and guest_guard_failed) then
+			for _, ifname in ipairs(buckets[band] or {}) do
+				os.execute("ifconfig " .. shell_quote(ifname) .. " " .. action_word .. " >/dev/null 2>&1")
+				touched[#touched + 1] = ifname
+			end
 		end
 	end
 
 	-- Fallback to OpenWrt wifi down/up <radio> if no per-VAP ifnames were found
 	if #touched == 0 then
 		for band in pairs(selected) do
-			for _, dev in ipairs(dev_buckets[band] or {}) do
-				os.execute("wifi " .. action_word .. " " .. shell_quote(dev) .. " >/dev/null 2>&1")
-				touched[#touched + 1] = dev
+			if not (turn_on and band == "guest" and guest_guard_failed) then
+				for _, dev in ipairs(dev_buckets[band] or {}) do
+					os.execute("wifi " .. action_word .. " " .. shell_quote(dev) .. " >/dev/null 2>&1")
+					touched[#touched + 1] = dev
+				end
 			end
 		end
-	end
-
-	-- The guest network never comes back without its isolation rules
-	if turn_on and selected["guest"] and read_file("/usr/sbin/dashboard-wifi-manager") then
-		os.execute("lua /usr/sbin/dashboard-wifi-manager guard </dev/null >/dev/null 2>&1")
 	end
 
 	if turn_on then

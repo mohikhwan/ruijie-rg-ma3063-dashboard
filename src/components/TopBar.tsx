@@ -84,7 +84,7 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   },
   wifi: {
     title: 'Wi-Fi & Guest',
-    subtitle: 'Wireless networks, radio settings, guest access & QR sharing',
+    subtitle: 'Wireless networks, radio settings, guest access, channel analyzer & QR sharing',
   },
   system: {
     title: 'System Processes & Logs',

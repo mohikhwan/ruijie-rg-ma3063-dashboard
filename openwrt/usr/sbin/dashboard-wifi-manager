@@ -30,6 +30,8 @@ local F = {
 	LANINFOS = ROOT .. "/etc/.laninfos.json",
 	SLEEP_STATE = ROOT .. "/tmp/dashboard-wifi-sleep.json",
 	LOCK = ROOT .. "/tmp/dashboard-wifi.lock",
+	SCAN_LOCK = ROOT .. "/tmp/dashboard-wifi-scan.lock",
+	SCAN_CACHE = ROOT .. "/tmp/dashboard-wifi-scan-cache.json",
 	UPTIME = ROOT .. "/proc/uptime",
 	NET = ROOT .. "/sys/class/net/",
 	SELF = "/usr/sbin/dashboard-wifi-manager",
@@ -76,8 +78,11 @@ local STRICT_OPTIONS = { "puren", "pure11ac" }
 -- Extra networks use the same idx on both radios, so one network can cover one band or both
 local EXTRA_SLOTS = { 3, 4, 5 }
 
--- An extra network may use its own VLAN: tagged on every LAN port, with its own subnet and DHCP on the router
+-- An extra network may use its own VLAN:
+--   * lan_routed: tagged on LAN ports 1-4 (switch1 / eth1.<vid>), own subnet + DHCP on Ruijie
+--   * wan_bridge: pure L2 unmanaged bridge to WAN port (eth0.<vid>), no IP/DHCP/NAT on Ruijie (e.g. MikroTik Hotspot)
 local VLAN = { SWITCH = "switch1", PARENT = "eth1", PORTS = "1t 2t 3t 4t 6t", MIN = 5, MAX = 4094 }
+local WAN_VLAN = { MIN = 2, MAX = 4094 }
 
 -- Offsets from the radio maximum, in dB, with the percentage the vendor app stores for the same step
 local TX_PRESETS = {
@@ -422,20 +427,64 @@ local function is_managed(ifaces, meta, id)
 end
 
 local function vlan_of(d)
-	return tonumber((d.network or ""):match("^vlan(%d+)$"))
+	local net = d.network or ""
+	local lvid = tonumber(net:match("^vlan(%d+)$"))
+	if lvid then return lvid, "lan_routed" end
+	local wvid = tonumber(net:match("^wanvlan(%d+)$"))
+	if wvid then return wvid, "wan_bridge" end
+	return nil, nil
 end
 
--- VLANs that networks on air need right now
+function WAN_VLAN.parent(cur)
+	local raw = trim(cur:get("network", "wan", "ifname") or cur:get("network", "wan", "device") or "")
+	local first = raw:match("^(%S+)") or ""
+	local base = first:match("^(eth%d+)%.%d+$") or first:match("^(eth%d+)$")
+	if base and base ~= VLAN.PARENT then return base end
+	if file_exists(F.NET .. "eth0/flags") then return "eth0" end
+	return nil
+end
+
+function WAN_VLAN.supported(cur)
+	return WAN_VLAN.parent(cur) ~= nil
+end
+
+function WAN_VLAN.validate(cur, vid)
+	if vid ~= math.floor(vid) or vid < WAN_VLAN.MIN or vid > WAN_VLAN.MAX then
+		return string.format("WAN VLAN ID must be %d to %d.", WAN_VLAN.MIN, WAN_VLAN.MAX)
+	end
+	local parent = WAN_VLAN.parent(cur)
+	if not parent then return "WAN VLAN bridge is not available because the router's physical WAN interface was not found." end
+	local existing = cur:get_all("network", "wanvlan" .. vid)
+	if existing and existing.dash_wan_vlan == "1" then return nil end
+	if existing then return "WAN VLAN " .. vid .. " is already used by the router." end
+	local target_dev = parent .. "." .. vid
+	local taken = false
+	cur:foreach("network", "interface", function(s)
+		if s[".name"] == "wanvlan" .. vid and s.dash_wan_vlan == "1" then return end
+		for dev in tostring(s.ifname or s.device or ""):gmatch("%S+") do
+			if dev == target_dev then taken = true end
+		end
+	end)
+	return taken and ("WAN VLAN " .. vid .. " (" .. target_dev .. ") is already used by another interface (such as PPPoE WAN).") or nil
+end
+
+-- VLANs that networks on air need right now, split into LAN routed and WAN L2 bridge sets
 local function wanted_vlans(ifaces)
-	local out = {}
+	local lan_out, wan_out = {}, {}
 	for _, slot in ipairs(EXTRA_SLOTS) do
 		for _, id in ipairs(RADIO_ORDER) do
 			local iface = ifaces[id .. "_" .. slot]
-			local vid = iface and iface_enabled(iface) and vlan_of(iface.data)
-			if vid then out[vid] = true end
+			if iface and iface_enabled(iface) then
+				local vid, mode = vlan_of(iface.data)
+				if vid and mode == "wan_bridge" then
+					wan_out[vid] = true
+				elseif vid then
+					lan_out[vid] = true
+				end
+			end
 		end
 	end
-	return out
+	return lan_out, wan_out
 end
 
 local function vlan_supported(cur)
@@ -449,9 +498,9 @@ end
 
 local function validate_vlan(cur, vid)
 	if vid ~= math.floor(vid) or vid < VLAN.MIN or vid > VLAN.MAX then
-		return string.format("VLAN ID must be %d to %d. The router uses 1 to 4 for its own LAN ports.", VLAN.MIN, VLAN.MAX)
+		return string.format("Local VLAN ID must be %d to %d. The router uses 1 to 4 for its own LAN ports.", VLAN.MIN, VLAN.MAX)
 	end
-	if not vlan_supported(cur) then return "VLANs are not available with the current network setup of this router." end
+	if not vlan_supported(cur) then return "Local routed VLANs are not available with the current network setup of this router." end
 	if cur:get("network", "dash_vlan" .. vid) then return nil end
 	local taken = cur:get("network", "vlan" .. vid) ~= nil
 	cur:foreach("network", "switch_vlan", function(s)
@@ -459,10 +508,10 @@ local function validate_vlan(cur, vid)
 	end)
 	cur:foreach("network", "interface", function(s)
 		for dev in tostring(s.ifname or ""):gmatch("%S+") do
-			if dev == VLAN.PARENT .. "." .. vid or dev == "eth0." .. vid then taken = true end
+			if dev == VLAN.PARENT .. "." .. vid then taken = true end
 		end
 	end)
-	return taken and "VLAN " .. vid .. " is already used by the router." or nil
+	return taken and "Local VLAN " .. vid .. " is already used by the router." or nil
 end
 
 local function read_admin_connection(remote_ip, ifaces)
@@ -484,10 +533,24 @@ local function read_admin_connection(remote_ip, ifaces)
 	return { type = "unknown" }
 end
 
-local function ssid_info(id, iface)
+local function ssid_info(id, iface, cur)
 	local d = iface.data
-	local vid = vlan_of(d)
+	local vid, vmode = vlan_of(d)
 	local key = d.key or ""
+	local vlan_active, vlan_iface
+	if vid and vmode == "wan_bridge" then
+		local parent = cur and WAN_VLAN.parent(cur) or "eth0"
+		vlan_iface = parent .. "." .. vid
+		vlan_active = file_exists(F.NET .. "br-wanvlan" .. vid .. "/brif/" .. iface.ifname .. "/port_no")
+			and file_exists(F.NET .. "br-wanvlan" .. vid .. "/brif/" .. vlan_iface .. "/port_no")
+			and sh("iptables -C INPUT -i br-wanvlan" .. vid .. " -j DASH_WV" .. vid .. "_IN")
+			and sh("iptables -C FORWARD -i br-wanvlan" .. vid .. " -j DASH_WV" .. vid .. "_FWD")
+	elseif vid then
+		vlan_iface = VLAN.PARENT .. "." .. vid
+		vlan_active = file_exists(F.NET .. "br-vlan" .. vid .. "/brif/" .. iface.ifname .. "/port_no")
+			and sh("iptables -C INPUT -i br-vlan" .. vid .. " -j DASH_V" .. vid .. "_IN")
+			and sh("iptables -C FORWARD -i br-vlan" .. vid .. " -j DASH_V" .. vid .. "_FWD")
+	end
 	return {
 		sectionId = id,
 		radioId = iface.radio.id,
@@ -503,9 +566,9 @@ local function ssid_info(id, iface)
 		isolate = d.isolate == "1",
 		clientCount = client_count(iface.ifname),
 		vlanId = vid,
-		vlanActive = vid and file_exists(F.NET .. "br-vlan" .. vid .. "/brif/" .. iface.ifname .. "/port_no")
-			and sh("iptables -C INPUT -i br-vlan" .. vid .. " -j DASH_V" .. vid .. "_IN")
-			and sh("iptables -C FORWARD -i br-vlan" .. vid .. " -j DASH_V" .. vid .. "_FWD") or nil,
+		vlanMode = vmode,
+		vlanInterface = vlan_iface,
+		vlanActive = vid and vlan_active or nil,
 	}
 end
 
@@ -572,16 +635,18 @@ local function cmd_get(payload)
 	if #radios == 0 then return fail("No supported Wi-Fi radio was found on this router.", 500) end
 
 	for _, id in ipairs({ RADIOS.wifi0.primary, RADIOS.wifi1.primary, GUEST_SECTION }) do
-		if ifaces[id] then ssids[#ssids + 1] = ssid_info(id, ifaces[id]) end
+		if ifaces[id] then ssids[#ssids + 1] = ssid_info(id, ifaces[id], cur) end
 	end
 	local free = 0
 	for _, slot in ipairs(EXTRA_SLOTS) do
 		local bands = extra_bands(ifaces, meta, slot)
 		if not bands then free = free + 1 end
 		for _, band in ipairs(bands or {}) do
-			local info = ssid_info(extra_section(slot, band), ifaces[extra_section(slot, band)])
+			local info = ssid_info(extra_section(slot, band), ifaces[extra_section(slot, band)], cur)
 			info.slot = slot
-			if info.vlanId then info.subnet = cur:get("network", "vlan" .. info.vlanId, "ipaddr") end
+			if info.vlanId and info.vlanMode == "lan_routed" then
+				info.subnet = cur:get("network", "vlan" .. info.vlanId, "ipaddr")
+			end
 			ssids[#ssids + 1] = info
 		end
 	end
@@ -590,6 +655,17 @@ local function cmd_get(payload)
 	end
 	if not guest_supported(cur) then
 		warnings[#warnings + 1] = "Guest Wi-Fi needs router mode. This device is running as an access point."
+	end
+	local need_band_iso = false
+	for _, slot in ipairs(EXTRA_SLOTS) do
+		local a, b = ifaces["wifi0_" .. slot], ifaces["wifi1_" .. slot]
+		if a and b and iface_enabled(a) and iface_enabled(b) and a.data.isolate == "1" then
+			need_band_iso = true
+			break
+		end
+	end
+	if need_band_iso and run_cmd("ebtables -L FORWARD"):find("DASH_ISO", 1, true) == nil then
+		warnings[#warnings + 1] = "Cross-band client isolation is not active (ebtables unavailable or rules missing). Isolated dual-band devices may still reach each other across 2.4 GHz and 5 GHz."
 	end
 	if meta.lastRollback then warnings[#warnings + 1] = meta.lastRollback end
 
@@ -621,6 +697,7 @@ local function cmd_get(payload)
 			max = #EXTRA_SLOTS,
 			free = free,
 			vlan = vlan_supported(cur) and { min = VLAN.MIN, max = VLAN.MAX } or nil,
+			wanVlan = WAN_VLAN.supported(cur) and { min = WAN_VLAN.MIN, max = WAN_VLAN.MAX, parent = WAN_VLAN.parent(cur) } or nil,
 		},
 		guest = {
 			supported = g ~= nil and guest_supported(cur),
@@ -729,11 +806,32 @@ local function plan_tx(cur, plan, radio, preset)
 	return nil
 end
 
+-- Rejects duplicate SSIDs on the same radio band (same SSID across 2.4G and 5G is allowed)
+local function duplicate_ssid_err(cur, ifaces, iface, ssid, enabled)
+	if not enabled then return nil end
+	for _, other in ipairs(managed_ifaces(ifaces, iface.radio)) do
+		if other.uci ~= iface.uci and iface_enabled(other) and cur:get("wireless", other.uci, "ssid") == ssid then
+			return "Another " .. iface.radio.band .. " network already uses this name."
+		end
+	end
+	return nil
+end
+
 local function plan_ssid(cur, plan, ifaces, p)
 	local iface = ifaces[p.sectionId or ""]
 	if not iface or (p.sectionId ~= RADIOS.wifi0.primary and p.sectionId ~= RADIOS.wifi1.primary) then
 		return "Unknown Wi-Fi network."
 	end
+	local current = read_encryption(iface.data)
+	local enc = p.encryption or current
+	local has_new_key = type(p.key) == "string" and p.key ~= ""
+	if p.restore and enc ~= "none" and not has_new_key and (iface.data.key or "") == "" then
+		plan.warnings[#plan.warnings + 1] = iface.radio.band .. " network (\"" .. tostring(p.ssid) .. "\") was skipped because the backup has no password for it."
+		return nil
+	end
+	local will_enable = type(p.enabled) == "boolean" and p.enabled or iface_enabled(iface)
+	local dup_err = duplicate_ssid_err(cur, ifaces, iface, p.ssid, will_enable)
+	if dup_err then return dup_err end
 	local err = plan_credentials(cur, plan, iface, p) or plan_tx(cur, plan, iface.radio, p.txPowerPreset)
 	if err then return err end
 	if type(p.isolate) == "boolean" and p.isolate ~= (iface.data.isolate == "1") then
@@ -788,11 +886,21 @@ local function plan_network(cur, plan, ifaces, p)
 	-- Leaving vlanId out keeps the current VLAN; 0 moves the network back to the LAN. Anything unreadable is
 	-- refused, because falling back to the LAN would silently drop the isolation the caller asked for.
 	if p.vlanId ~= nil and not tonumber(p.vlanId) then return "VLAN ID must be a number." end
-	local vid = tonumber(p.vlanId) or (p.vlanId == nil and source and vlan_of(source.data)) or 0
-	if vid ~= 0 then
-		local err = validate_vlan(cur, vid)
+	local src_vid, src_vmode
+	if source then src_vid, src_vmode = vlan_of(source.data) end
+	local vid = tonumber(p.vlanId) or (p.vlanId == nil and src_vid) or 0
+	local vmode = p.vlanMode
+	if vid == 0 then
+		vmode = nil
+	else
+		if vmode == nil then vmode = src_vmode or "lan_routed" end
+		if vmode ~= "lan_routed" and vmode ~= "wan_bridge" then
+			return "VLAN mode must be lan_routed or wan_bridge."
+		end
+		local err = vmode == "wan_bridge" and WAN_VLAN.validate(cur, vid) or validate_vlan(cur, vid)
 		if err then return err end
 	end
+	local target_network = vid == 0 and "lan" or (vmode == "wan_bridge" and ("wanvlan" .. vid) or ("vlan" .. vid))
 
 	local before_changed, before_reload = plan.changed, plan.reload
 	plan.changed = false
@@ -804,15 +912,11 @@ local function plan_network(cur, plan, ifaces, p)
 			local use = false
 			for _, band in ipairs(list) do use = use or band == RADIOS[id].band end
 			if use then
-				local radio_ifaces = managed_ifaces(ifaces, RADIOS[id])
-				for _, other in ipairs(radio_ifaces) do
-					if enabled and other.uci ~= iface.uci and iface_enabled(other) and cur:get("wireless", other.uci, "ssid") == p.ssid then
-						return "Another " .. RADIOS[id].band .. " network already uses this name."
-					end
-				end
+				local dup_err = duplicate_ssid_err(cur, ifaces, iface, p.ssid, enabled)
+				if dup_err then return dup_err end
 				local err = plan_credentials(cur, plan, iface, { ssid = p.ssid, encryption = enc, key = key, hidden = p.hidden == true })
 				if err then return err end
-				set_opt(cur, plan, iface.uci, "network", vid ~= 0 and "vlan" .. vid or "lan")
+				set_opt(cur, plan, iface.uci, "network", target_network)
 				set_opt(cur, plan, iface.uci, "isolate", p.isolate == true and "1" or "0")
 				-- The router's WPS button must not let anyone into this network without its password
 				set_opt(cur, plan, iface.uci, "wps_pbc", "0")
@@ -982,6 +1086,17 @@ local function plan_guest(cur, plan, ifaces, p)
 	if cap ~= 0 and (cap < 256 or cap > 1000000) then return "Guest speed cap must be 256 to 1,000,000 Kbps, or 0." end
 	if p.isolate == false then return "Guest isolation cannot be turned off." end
 
+	local current = read_encryption(iface.data)
+	local enc = p.encryption or current
+	local has_new_key = type(p.key) == "string" and p.key ~= ""
+	if p.restore and enc ~= "none" and not has_new_key and (iface.data.key or "") == "" then
+		plan.warnings[#plan.warnings + 1] = "Guest Wi-Fi (\"" .. tostring(p.ssid) .. "\") was skipped because the backup has no password for it."
+		return nil
+	end
+
+	local dup_err = duplicate_ssid_err(cur, ifaces, iface, p.ssid, p.enabled)
+	if dup_err then return dup_err end
+
 	-- Editing details of a disabled network must not interrupt the radio, so only reload when it goes live
 	local reload_before = plan.reload
 	local err = plan_credentials(cur, plan, iface, p)
@@ -1035,13 +1150,19 @@ local function guest_iface_state()
 	return iface, iface ~= nil and iface.data.network == "guest" and iface_enabled(iface)
 end
 
+-- Shared helper so all iptables/ip6tables calls gracefully fall back when `-w` is unsupported on OpenWrt 15.05.1
+local function ipt_cmd(bin)
+	local with_w = bin .. " -w "
+	if sh(with_w .. "-S INPUT") then return with_w end
+	return bin .. " "
+end
+
 -- Own chains at the top of INPUT / FORWARD, so they win over the stock ACCEPT policies and rules
 -- `replies` lets the LAN and the router open connections into the network, but never the other way round
 local function guard_interface(ifname, in_chain, fwd_chain, replies)
 	local ok = true
 	for _, bin in ipairs({ "iptables", "ip6tables" }) do
-		local ipt = bin .. " -w "
-		if not sh(ipt .. "-S INPUT") then ipt = bin .. " " end
+		local ipt = ipt_cmd(bin)
 		local v4 = bin == "iptables"
 		-- A new chain is filled first and then swapped in, so there is no window without rules
 		for _, c in ipairs({ { "INPUT", in_chain }, { "FORWARD", fwd_chain } }) do
@@ -1085,14 +1206,112 @@ local function apply_vlan_guard(vid)
 end
 
 local function remove_vlan_guard(vid)
-	for _, bin in ipairs({ "iptables -w ", "ip6tables -w " }) do
+	for _, bin in ipairs({ "iptables", "ip6tables" }) do
+		local ipt = ipt_cmd(bin)
 		for _, c in ipairs({ { "INPUT", "DASH_V" .. vid .. "_IN" }, { "FORWARD", "DASH_V" .. vid .. "_FWD" } }) do
-			while sh(bin .. "-D " .. c[1] .. " -i br-vlan" .. vid .. " -j " .. c[2]) do end
-			while sh(bin .. "-D " .. c[1] .. " -i br-vlan" .. vid .. " -j DROP") do end
-			sh(bin .. "-F " .. c[2])
-			sh(bin .. "-X " .. c[2])
+			while sh(ipt .. "-D " .. c[1] .. " -i br-vlan" .. vid .. " -j " .. c[2]) do end
+			while sh(ipt .. "-D " .. c[1] .. " -i br-vlan" .. vid .. " -j DROP") do end
+			sh(ipt .. "-F " .. c[2])
+			sh(ipt .. "-X " .. c[2])
 		end
 	end
+end
+
+-- Pure L2 bridge guard for WAN VLANs (e.g. MikroTik Hotspot):
+--   * INPUT is dropped so clients can never hit Ruijie admin/DNS/SSH.
+--   * FORWARD allows frames bridged inside br-wanvlan<vid> (VAP <-> eth0.<vid>), and drops any leak to br-lan/wan/other VLANs.
+function WAN_VLAN.apply_guard(vid)
+	local ifname = "br-wanvlan" .. vid
+	local in_chain, fwd_chain = "DASH_WV" .. vid .. "_IN", "DASH_WV" .. vid .. "_FWD"
+	local ok = true
+	for _, bin in ipairs({ "iptables", "ip6tables" }) do
+		local ipt = ipt_cmd(bin)
+		for _, c in ipairs({ { "INPUT", in_chain }, { "FORWARD", fwd_chain } }) do
+			local hook, chain = c[1], c[2]
+			local rules = hook == "FORWARD" and { "-o " .. ifname .. " -j ACCEPT", "-j DROP" } or { "-j DROP" }
+			local jump = " -i " .. ifname .. " -j "
+			sh(ipt .. "-I " .. hook .. " 1 -i " .. ifname .. " -j DROP")
+			while sh(ipt .. "-D " .. hook .. jump .. chain) do end
+			sh(ipt .. "-N " .. chain)
+			ok = sh(ipt .. "-F " .. chain) and ok
+			for _, r in ipairs(rules) do ok = sh(ipt .. "-A " .. chain .. " " .. r) and ok end
+			ok = sh(ipt .. "-I " .. hook .. " 1" .. jump .. chain) and ok
+			if ok then
+				while sh(ipt .. "-D " .. hook .. " -i " .. ifname .. " -j DROP") do end
+			end
+		end
+	end
+	return ok
+end
+
+function WAN_VLAN.remove_guard(vid)
+	local ifname = "br-wanvlan" .. vid
+	for _, bin in ipairs({ "iptables", "ip6tables" }) do
+		local ipt = ipt_cmd(bin)
+		for _, c in ipairs({ { "INPUT", "DASH_WV" .. vid .. "_IN" }, { "FORWARD", "DASH_WV" .. vid .. "_FWD" } }) do
+			while sh(ipt .. "-D " .. c[1] .. " -i " .. ifname .. " -j " .. c[2]) do end
+			while sh(ipt .. "-D " .. c[1] .. " -i " .. ifname .. " -j DROP") do end
+			sh(ipt .. "-F " .. c[2])
+			sh(ipt .. "-X " .. c[2])
+		end
+	end
+end
+
+-- Syncs WAN VLAN L2 bridges (eth0.<vid>) without touching switch1, LAN VLANs, DHCP, or active PPPoE WAN
+function WAN_VLAN.sync(cur, wan_wanted, prune)
+	local parent = WAN_VLAN.parent(cur)
+	local created, removed = {}, {}
+	cur:foreach("network", "interface", function(s)
+		local vid = tonumber((s[".name"] or ""):match("^wanvlan(%d+)$"))
+		if vid and s.dash_wan_vlan == "1" and not wan_wanted[vid] then
+			removed[#removed + 1] = vid
+		end
+	end)
+	if not prune then removed = {} end
+	for vid in pairs(wan_wanted) do
+		if not parent then return false end
+		if not WAN_VLAN.apply_guard(vid) then return false end
+		if not cur:get("network", "wanvlan" .. vid) then
+			cur:set("network", "wanvlan" .. vid, "interface")
+			for k, v in pairs({
+				type = "bridge",
+				proto = "none",
+				ifname = parent .. "." .. vid,
+				auto = "1",
+				force_link = "1",
+				bridge_empty = "1",
+				ipv6 = "0",
+				dash_wan_vlan = "1",
+			}) do
+				cur:set("network", "wanvlan" .. vid, k, v)
+			end
+			created[#created + 1] = vid
+		end
+	end
+	if #created == 0 and #removed == 0 then return true end
+	for _, vid in ipairs(removed) do
+		sh("ifdown wanvlan" .. vid)
+		cur:delete("network", "wanvlan" .. vid)
+	end
+	cur:commit("network")
+	sh("sync")
+	-- netifd reload diffs per interface: unchanged wan (PPPoE) and unchanged LAN VLANs stay up uninterrupted
+	sh("ubus call network reload")
+	sh("sleep 2")
+	local ok = true
+	for _, vid in ipairs(created) do
+		local port_path = F.NET .. "br-wanvlan" .. vid .. "/brif/" .. parent .. "." .. vid .. "/port_no"
+		if not file_exists(port_path) then
+			sh("ifup wanvlan" .. vid)
+			sh("sleep 2")
+		end
+		if not file_exists(port_path) then
+			log_msg("WAN VLAN bridge br-wanvlan" .. vid .. " failed to enslave " .. parent .. "." .. vid)
+			ok = false
+		end
+	end
+	for _, vid in ipairs(removed) do WAN_VLAN.remove_guard(vid) end
+	return ok
 end
 
 -- Compares the VLAN table in the switch hardware with the configuration, including the stock LAN port VLANs
@@ -1119,10 +1338,12 @@ local function switch_matches_config(cur)
 end
 
 -- Creates the VLANs that networks on air need and, with `prune`, removes the ones nothing uses any more.
--- Returns false when the switch did not take the change cleanly; the caller then undoes it.
+-- Local routed VLANs (switch1 / eth1.<vid>) and WAN VLAN bridges (eth0.<vid>) are synced independently so
+-- adding/removing a WAN VLAN never touches switch1, LAN VLANs, DHCP, or an active PPPoE WAN connection.
 local function sync_vlans(prune)
 	local cur = uci.cursor()
-	local wanted, created, removed, slots = wanted_vlans(read_ifaces(cur)), {}, {}, {}
+	local wanted, wan_wanted = wanted_vlans(read_ifaces(cur))
+	local created, removed, slots = {}, {}, {}
 	cur:foreach("network", "switch_vlan", function(s)
 		slots[tonumber(s.vlan) or 0] = true
 		local vid = tonumber((s[".name"] or ""):match("^dash_vlan(%d+)$"))
@@ -1146,47 +1367,55 @@ local function sync_vlans(prune)
 			created[#created + 1] = { vid = vid, slot = tostring(slot) }
 		end
 	end
-	if #created == 0 and #removed == 0 then return true end
-	for _, v in ipairs(removed) do
-		cur:delete("network", "dash_vlan" .. v.vid)
-		cur:delete("network", "vlan" .. v.vid)
-		cur:delete("dhcp", "vlan" .. v.vid)
-	end
-	cur:commit("network")
-	cur:commit("dhcp")
-	sh("sync")
-
-	local set = "swconfig dev " .. VLAN.SWITCH .. " vlan "
-	for _, v in ipairs(created) do
-		sh(set .. v.slot .. " set vid " .. v.vid)
-		sh(set .. v.slot .. " set ports " .. shell_quote(VLAN.PORTS))
-	end
-	for _, v in ipairs(removed) do sh(set .. v.slot .. " set ports ''") end
-	sh("swconfig dev " .. VLAN.SWITCH .. " set apply")
-	local ok = switch_matches_config(cur)
-	if not ok then
-		log_msg("switch VLAN table does not match the configuration")
-		-- While cleaning up, rebuild the whole table from the configuration to bring the LAN ports back
-		if prune then
-			sh("swconfig dev " .. VLAN.SWITCH .. " load network")
-			ok = switch_matches_config(cur)
-		else
-			return false
+	local lan_ok = true
+	if #created > 0 or #removed > 0 then
+		for _, v in ipairs(removed) do
+			cur:delete("network", "dash_vlan" .. v.vid)
+			cur:delete("network", "vlan" .. v.vid)
+			cur:delete("dhcp", "vlan" .. v.vid)
 		end
+		cur:commit("network")
+		cur:commit("dhcp")
+		sh("sync")
+
+		local set = "swconfig dev " .. VLAN.SWITCH .. " vlan "
+		for _, v in ipairs(created) do
+			sh(set .. v.slot .. " set vid " .. v.vid)
+			sh(set .. v.slot .. " set ports " .. shell_quote(VLAN.PORTS))
+		end
+		for _, v in ipairs(removed) do sh(set .. v.slot .. " set ports ''") end
+		sh("swconfig dev " .. VLAN.SWITCH .. " set apply")
+		lan_ok = switch_matches_config(cur)
+		if not lan_ok then
+			log_msg("switch VLAN table does not match the configuration")
+			-- While cleaning up, rebuild the whole table from the configuration to bring the LAN ports back
+			if prune then
+				sh("swconfig dev " .. VLAN.SWITCH .. " load network")
+				lan_ok = switch_matches_config(cur)
+			else
+				return false
+			end
+		end
+		sh("ubus call network reload")
+		sh("sleep 3")
+		sh("/etc/init.d/dnsmasq restart")
+		for _, v in ipairs(removed) do remove_vlan_guard(v.vid) end
 	end
-	sh("ubus call network reload")
-	sh("sleep 3")
-	sh("/etc/init.d/dnsmasq restart")
-	for _, v in ipairs(removed) do remove_vlan_guard(v.vid) end
-	return ok
+	local wan_ok = WAN_VLAN.sync(cur, wan_wanted, prune)
+	return lan_ok and wan_ok
 end
 
 local function has_unused_vlans()
 	local cur = uci.cursor()
-	local wanted, found = wanted_vlans(read_ifaces(cur)), false
+	local wanted, wan_wanted = wanted_vlans(read_ifaces(cur))
+	local found = false
 	cur:foreach("network", "switch_vlan", function(s)
 		local vid = tonumber((s[".name"] or ""):match("^dash_vlan(%d+)$"))
 		if vid and not wanted[vid] then found = true end
+	end)
+	cur:foreach("network", "interface", function(s)
+		local vid = tonumber((s[".name"] or ""):match("^wanvlan(%d+)$"))
+		if vid and s.dash_wan_vlan == "1" and not wan_wanted[vid] then found = true end
 	end)
 	return found
 end
@@ -1307,12 +1536,21 @@ end
 local function apply_tx_live()
 	local cur = uci.cursor()
 	local ifaces = read_ifaces(cur)
+	local all_ok = true
 	for _, iface in pairs(ifaces) do
-		local dbm = tonumber(cur:get("wireless", iface.radio.id, "txpower")) or iface.radio.maxDbm
+		local dbm = math.floor(tonumber(cur:get("wireless", iface.radio.id, "txpower")) or iface.radio.maxDbm)
 		if iface_is_up(iface.ifname) then
-			sh("iw " .. iface.ifname .. " set txpower fixed " .. tostring(math.floor(dbm)))
+			-- `iw dev <ifname> set txpower fixed <mBm>` expects milli-dBm (dBm * 100);
+			-- fall back to `iwconfig <ifname> txpower <dBm>` on OpenWrt 15.05.1 / qcawificfg80211.
+			local applied = sh("iw dev " .. iface.ifname .. " set txpower fixed " .. tostring(dbm * 100))
+				or sh("iwconfig " .. iface.ifname .. " txpower " .. tostring(dbm))
+			if not applied then
+				log_msg("unable to apply live TX power (" .. tostring(dbm) .. " dBm) on " .. iface.ifname)
+				all_ok = false
+			end
 		end
 	end
+	return all_ok
 end
 
 local function reload_radios()
@@ -1338,9 +1576,13 @@ local function radios_healthy()
 		for _, slot in ipairs(EXTRA_SLOTS) do
 			local extra = ifaces[id .. "_" .. slot]
 			if extra and cur:get("wireless", id, "disabled") ~= "1" and iface_enabled(extra) then
-				local vid = vlan_of(extra.data)
+				local vid, vmode = vlan_of(extra.data)
 				if not iface_is_up(extra.ifname) then return false end
-				if vid and not file_exists(F.NET .. "br-vlan" .. vid .. "/brif/" .. extra.ifname .. "/port_no") then return false end
+				if vid and vmode == "wan_bridge" then
+					if not file_exists(F.NET .. "br-wanvlan" .. vid .. "/brif/" .. extra.ifname .. "/port_no") then return false end
+				elseif vid then
+					if not file_exists(F.NET .. "br-vlan" .. vid .. "/brif/" .. extra.ifname .. "/port_no") then return false end
+				end
 			end
 		end
 	end
@@ -1681,6 +1923,7 @@ local function cmd_reconcile()
 			rollback(p, "The last Wi-Fi change was undone because the router restarted before it was confirmed.")
 		else
 			sync_vlans(true)
+			apply_band_isolation()
 		end
 		return { ok = true }
 	end)
@@ -1738,6 +1981,7 @@ local function cmd_export(payload)
 		local bands = extra_bands(ifaces, meta, slot)
 		if bands then
 			local iface = ifaces[extra_section(slot, bands[1])]
+			local vid, vmode = vlan_of(iface.data)
 			out.networks = out.networks or {}
 			out.networks[#out.networks + 1] = {
 				slot = slot,
@@ -1746,7 +1990,8 @@ local function cmd_export(payload)
 				encryption = read_encryption(iface.data),
 				hidden = iface.data.hidden == "1",
 				isolate = iface.data.isolate == "1",
-				vlanId = vlan_of(iface.data) or 0,
+				vlanId = vid or 0,
+				vlanMode = vmode,
 				enabled = iface_enabled(iface),
 				key = with_keys and iface.data.key or nil,
 			}
@@ -1779,6 +2024,7 @@ local function cmd_import(payload)
 		for _, s in ipairs(type(payload.ssids) == "table" and payload.ssids or {}) do
 			if type(s) == "table" then
 				s.txPowerPreset = nil
+				s.restore = true
 				local err = plan_ssid(cur, plan, ifaces, s)
 				if err then return err end
 			end
@@ -1791,6 +2037,7 @@ local function cmd_import(payload)
 			end
 		end
 		if type(payload.guest) == "table" then
+			payload.guest.restore = true
 			local err = plan_guest(cur, plan, ifaces, payload.guest)
 			if err then return err end
 		end
@@ -1826,6 +2073,420 @@ local function plan_attached_radios(cur, plan, ifaces, p)
 	return nil
 end
 
+---------------------------------------------------------------------------
+-- RF Channel Analyzer & 1-Click Optimization (Issue #15)
+---------------------------------------------------------------------------
+
+local RF = { COOLDOWN = 15 }
+
+function RF.timeout_prefix(sec)
+	if RF._to == nil then
+		if sh("timeout -t 1 true") then
+			RF._to = "timeout -t "
+		elseif sh("timeout 1 true") then
+			RF._to = "timeout "
+		else
+			RF._to = ""
+		end
+	end
+	if RF._to == "" then return "" end
+	return RF._to .. tostring(sec) .. " "
+end
+
+function RF.own_bssids()
+	local own = {}
+	local list = run_cmd("ls -1 " .. shell_quote(F.NET))
+	for ifname in list:gmatch("[^\n]+") do
+		if ifname:match("^ath%d+") then
+			local mac = trim(read_file(F.NET .. ifname .. "/address") or ""):upper()
+			if mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then own[mac] = true end
+		end
+	end
+	return own
+end
+
+function RF.norm_rssi(v)
+	v = tonumber(v)
+	if not v then return -85 end
+	if v > 0 and v <= 100 then v = math.floor(v / 2 - 100) end
+	if v > -10 then v = -10 elseif v < -100 then v = -100 end
+	return math.floor(v + 0.5)
+end
+
+function RF.channel_from_freq(mhz)
+	mhz = tonumber(mhz)
+	if not mhz then return nil end
+	if mhz == 2484 then return 14 end
+	if mhz >= 2412 and mhz <= 2472 then return math.floor((mhz - 2407) / 5) end
+	if mhz >= 5180 and mhz <= 5825 then return math.floor((mhz - 5000) / 5) end
+	return nil
+end
+
+function RF.parse_iwinfo(raw, band, own)
+	local out, cur = {}, nil
+	local function flush()
+		if cur and cur.bssid and cur.channel and not own[cur.bssid] then
+			out[#out + 1] = cur
+		end
+		cur = nil
+	end
+	for line in (raw or ""):gmatch("[^\r\n]+") do
+		local mac = line:match("Cell%s+%d+%s*%-%s*Address:%s*(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+		if mac then
+			flush()
+			cur = { bssid = mac:upper(), ssid = "", hidden = true, band = band, widthMhz = 20, rssiDbm = -85, encryption = "Open" }
+		elseif cur then
+			local essid = line:match('ESSID:%s*"(.-)"')
+			if essid then
+				cur.ssid = essid
+				cur.hidden = (essid == "")
+			elseif line:find("ESSID:%s*unknown") then
+				cur.ssid = ""
+				cur.hidden = true
+			end
+			local ch = line:match("Channel:%s*(%d+)")
+			if ch then cur.channel = tonumber(ch) end
+			local sig = line:match("Signal:%s*(%-?%d+)%s*dBm")
+			if sig then cur.rssiDbm = RF.norm_rssi(sig) end
+			local enc = line:match("Encryption:%s*(.+)$")
+			if enc then
+				local low = enc:lower()
+				if low:find("none") then cur.encryption = "Open"
+				elseif low:find("sae") and low:find("psk2") then cur.encryption = "WPA2/WPA3"
+				elseif low:find("sae") or low:find("wpa3") then cur.encryption = "WPA3"
+				elseif low:find("mixed") then cur.encryption = "WPA/WPA2"
+				elseif low:find("wpa2") then cur.encryption = "WPA2"
+				elseif low:find("wpa") then cur.encryption = "WPA"
+				elseif low:find("wep") then cur.encryption = "WEP"
+				else cur.encryption = trim(enc):sub(1, 24) end
+			end
+			if line:find("160%s*MHz") then cur.widthMhz = 160
+			elseif line:find("80%s*MHz") or line:find("VHT80") or line:find("HE80") then cur.widthMhz = 80
+			elseif line:find("40%s*MHz") or line:find("HT40") or line:find("HE40") then cur.widthMhz = 40 end
+		end
+	end
+	flush()
+	return out
+end
+
+function RF.parse_iwlist(raw, band, own)
+	local out, cur = {}, nil
+	local function flush()
+		if cur and cur.bssid and cur.channel and not own[cur.bssid] then
+			out[#out + 1] = cur
+		end
+		cur = nil
+	end
+	for line in (raw or ""):gmatch("[^\r\n]+") do
+		local mac = line:match("Cell%s+%d+%s*%-%s*Address:%s*(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+		if mac then
+			flush()
+			cur = { bssid = mac:upper(), ssid = "", hidden = true, band = band, widthMhz = 20, rssiDbm = -85, encryption = "Open", _encOn = false }
+		elseif cur then
+			local essid = line:match('ESSID:"(.-)"')
+			if essid then
+				cur.ssid = essid
+				cur.hidden = (essid == "")
+			end
+			local ch = line:match("%(Channel%s+(%d+)%)") or line:match("Channel:(%d+)")
+			if ch then cur.channel = tonumber(ch) end
+			if not cur.channel then
+				local ghz = line:match("Frequency:([%d%.]+)%s*GHz")
+				if ghz then cur.channel = RF.channel_from_freq(math.floor(tonumber(ghz) * 1000 + 0.5)) end
+			end
+			local sig = line:match("Signal level[=:]%s*(%-?%d+)%s*dBm") or line:match("Signal level[=:]%s*(%d+)/100")
+			if sig then cur.rssiDbm = RF.norm_rssi(sig) end
+			if line:find("Encryption key:on") then
+				cur._encOn = true
+				if cur.encryption == "Open" then cur.encryption = "WEP" end
+			elseif line:find("Encryption key:off") then
+				cur.encryption = "Open"
+			end
+			if line:find("802%.11i/WPA2") or line:find("RSN") then
+				cur.encryption = (cur.encryption == "WPA") and "WPA/WPA2" or "WPA2"
+			elseif line:find("WPA Version 1") then
+				cur.encryption = (cur.encryption == "WPA2") and "WPA/WPA2" or "WPA"
+			elseif line:find("SAE") then
+				cur.encryption = (cur.encryption == "WPA2") and "WPA2/WPA3" or "WPA3"
+			end
+			if line:find("VHT80") or line:find("HE80") or line:find("80MHz") then cur.widthMhz = 80
+			elseif line:find("HT40") or line:find("HE40") or line:find("40MHz") then cur.widthMhz = 40 end
+		end
+	end
+	flush()
+	for _, n in ipairs(out) do n._encOn = nil end
+	return out
+end
+
+function RF.parse_wlanconfig(raw, band, own)
+	local out = {}
+	for line in (raw or ""):gmatch("[^\r\n]+") do
+		local pre, mac, rest = line:match("^(.-)%s*(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)%s+(.+)$")
+		if mac and rest then
+			local bssid = mac:upper()
+			local ch, sn_s, sn_n = rest:match("^(%d+)%s+%S+%s+(%-?%d+):(%d+)")
+			ch = tonumber(ch)
+			if ch and not own[bssid] then
+				local ssid = trim(pre or "")
+				local s_val, n_val = tonumber(sn_s) or 15, tonumber(sn_n) or 95
+				local rssi = s_val < 0 and s_val or (s_val - n_val)
+				local width = 20
+				if rest:find("160") then width = 160
+				elseif rest:find("80") or rest:find("VHT") then width = band == "5G" and 80 or 40
+				elseif rest:find("40") or rest:find("HT40") then width = 40 end
+				local enc = "Open"
+				if rest:find("SAE") then enc = rest:find("RSN") and "WPA2/WPA3" or "WPA3"
+				elseif rest:find("RSN") and rest:find("WPA") then enc = "WPA/WPA2"
+				elseif rest:find("RSN") or rest:find("WPA2") then enc = "WPA2"
+				elseif rest:find("WPA") then enc = "WPA"
+				elseif rest:find("E[SP]") then enc = "Secured" end
+				out[#out + 1] = {
+					bssid = bssid,
+					ssid = ssid,
+					hidden = (ssid == ""),
+					band = band,
+					channel = ch,
+					widthMhz = width,
+					rssiDbm = RF.norm_rssi(rssi),
+					encryption = enc,
+				}
+			end
+		end
+	end
+	return out
+end
+
+function RF.scan_radio(radio, own)
+	local pref = RF.timeout_prefix(12)
+	local items, engine = {}, "none"
+	local attempts = {
+		{ name = "iwinfo", cmd = pref .. "iwinfo " .. radio.ifname .. " scan", parse = RF.parse_iwinfo },
+		{ name = "iwlist", cmd = pref .. "iwlist " .. radio.ifname .. " scan", parse = RF.parse_iwlist },
+		{ name = "wlanconfig", cmd = pref .. "wlanconfig " .. radio.ifname .. " list scan", parse = RF.parse_wlanconfig },
+	}
+	for _, a in ipairs(attempts) do
+		local raw = run_cmd(a.cmd)
+		if raw ~= "" then
+			local parsed = a.parse(raw, radio.band, own)
+			engine = a.name
+			items = parsed
+			if #parsed > 0 or raw:find("Cell") or raw:find("BSSID") or raw:find("No scan results") then break end
+		end
+	end
+	-- Deduplicate by BSSID keeping strongest RSSI
+	local by_mac, dedup = {}, {}
+	for _, n in ipairs(items) do
+		local valid_ch = (radio.band == "2.4G" and n.channel >= 1 and n.channel <= 14)
+			or (radio.band == "5G" and n.channel >= 36 and n.channel <= 177)
+		if valid_ch then
+			local prev = by_mac[n.bssid]
+			if not prev or n.rssiDbm > prev.rssiDbm then by_mac[n.bssid] = n end
+		end
+	end
+	for _, n in pairs(by_mac) do dedup[#dedup + 1] = n end
+	table.sort(dedup, function(a, b) return a.rssiDbm > b.rssiDbm end)
+	if #dedup > 80 then
+		for i = #dedup, 81, -1 do dedup[i] = nil end
+	end
+	return dedup, engine
+end
+
+function RF.rssi_weight(rssi)
+	local c = math.max(-95, math.min(-30, tonumber(rssi) or -85))
+	return ((c + 95) / 65) ^ 1.4
+end
+
+function RF.score_band(radio, d, neighbors, include_dfs)
+	local allowed, active = read_channels(radio)
+	local candidates = {}
+	if #allowed > 0 then
+		for _, c in ipairs(allowed) do candidates[#candidates + 1] = c end
+	elseif radio.band == "2.4G" then
+		for ch = 1, 13 do candidates[#candidates + 1] = { channel = ch, maxWidthMhz = 40 } end
+	else
+		for _, ch in ipairs({ 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165 }) do
+			candidates[#candidates + 1] = { channel = ch, maxWidthMhz = channel_max_width(radio, ch), dfs = is_dfs(ch) or nil }
+		end
+	end
+
+	local cur_ch = active or tonumber(d and d.channel) or (radio.band == "2.4G" and 6 or 36)
+	local active_w = active_width(radio) or (radio.band == "2.4G" and 20 or 80)
+	local rows, best = {}, nil
+
+	for _, c in ipairs(candidates) do
+		local ch = c.channel
+		local load_sum, direct_n, overlap_n, max_rssi = 0, 0, 0, -100
+		for _, n in ipairs(neighbors) do
+			local w = RF.rssi_weight(n.rssiDbm)
+			local delta = math.abs(n.channel - ch)
+			local factor = 0
+			if radio.band == "2.4G" then
+				local spread = (n.widthMhz >= 40) and 5 or 3
+				if delta == 0 then
+					factor = 1.0
+					direct_n = direct_n + 1
+				elseif delta <= spread then
+					factor = (delta == 1 and 0.85) or (delta == 2 and 0.65) or (delta == 3 and 0.35) or 0.18
+					overlap_n = overlap_n + 1
+				end
+			else
+				if delta == 0 then
+					factor = 1.0
+					direct_n = direct_n + 1
+				elseif delta <= 12 and math.floor((n.channel - 36) / 16) == math.floor((ch - 36) / 16) then
+					factor = 0.5
+					overlap_n = overlap_n + 1
+				end
+			end
+			if factor > 0 then
+				load_sum = load_sum + w * factor
+				if n.rssiDbm > max_rssi then max_rssi = n.rssiDbm end
+			end
+		end
+		local penalty = 0
+		if radio.band == "2.4G" and ch ~= 1 and ch ~= 6 and ch ~= 11 then penalty = 14 end
+		local score = math.min(100, math.floor(load_sum * 32 + penalty + 0.5))
+		local row = {
+			channel = ch,
+			dfs = c.dfs == true,
+			maxWidthMhz = c.maxWidthMhz or channel_max_width(radio, ch),
+			score = score,
+			neighborCount = direct_n,
+			overlapCount = overlap_n,
+			maxRssiDbm = max_rssi > -100 and max_rssi or nil,
+			nonOverlapping = radio.band == "2.4G" and (ch == 1 or ch == 6 or ch == 11) or nil,
+		}
+		rows[#rows + 1] = row
+		local eligible = (radio.band == "2.4G") or (not row.dfs) or include_dfs
+		if eligible and (not best or row.score < best.score or (row.score == best.score and row.channel == cur_ch)) then
+			best = row
+		end
+	end
+
+	local cur_row
+	for _, r in ipairs(rows) do if r.channel == cur_ch then cur_row = r end end
+	local rec_ch = best and best.channel or cur_ch
+	local rec_w = radio.band == "2.4G" and "20" or (rec_ch == 165 and "20" or "80")
+
+	return {
+		radioId = radio.id,
+		band = radio.band,
+		status = (d and d.disabled ~= "1" and iface_is_up(radio.ifname)) and "up" or "disabled",
+		configuredChannel = d and tonumber(d.channel) and tonumber(d.channel) > 0 and tonumber(d.channel) or "auto",
+		activeChannel = active or cur_ch,
+		configuredWidth = d and read_bandwidth(d) or "auto",
+		activeWidthMhz = active_w,
+		recommendedChannel = rec_ch,
+		recommendedWidth = rec_w,
+		currentScore = cur_row and cur_row.score or 0,
+		recommendedScore = best and best.score or 0,
+		neighborCount = #neighbors,
+		currentNeighborCount = cur_row and cur_row.neighborCount or 0,
+		currentMaxRssiDbm = cur_row and cur_row.maxRssiDbm or nil,
+		channels = rows,
+	}
+end
+
+function RF.scan(payload)
+	local want = tostring(payload.band or "all")
+	local include_dfs = payload.includeDfs == true
+	local now_up = uptime()
+	local cached = read_json(F.SCAN_CACHE)
+	if type(cached) == "table" and tonumber(cached.scannedUptime) and (now_up - tonumber(cached.scannedUptime)) < RF.COOLDOWN then
+		local left = RF.COOLDOWN - (now_up - tonumber(cached.scannedUptime))
+		cached.cached = true
+		cached.cooldownRemainingSec = left > 0 and left or 0
+		return cached
+	end
+
+	if not sh("mkdir " .. shell_quote(F.SCAN_LOCK)) then
+		if run_cmd("find " .. shell_quote(F.SCAN_LOCK) .. " -maxdepth 0 -mmin +1") ~= "" then
+			sh("rmdir " .. shell_quote(F.SCAN_LOCK))
+			if not sh("mkdir " .. shell_quote(F.SCAN_LOCK)) then
+				return fail("A Wi-Fi channel scan is already running. Try again in a few seconds.", 409)
+			end
+		else
+			return fail("A Wi-Fi channel scan is already running. Try again in a few seconds.", 409)
+		end
+	end
+
+	local ok, res = pcall(function()
+		local cur = uci.cursor()
+		local own = RF.own_bssids()
+		local bands_out, all_neighbors, warnings = {}, {}, {}
+
+		for _, id in ipairs(RADIO_ORDER) do
+			local radio = RADIOS[id]
+			if want == "all" or want == radio.band or want == id then
+				local d = cur:get_all("wireless", id)
+				local up = d and d.disabled ~= "1" and iface_is_up(radio.ifname)
+				local list, engine = {}, "disabled"
+				if up then
+					list, engine = RF.scan_radio(radio, own)
+					if engine == "none" then
+						warnings[#warnings + 1] = radio.band .. " scan command returned no output on " .. radio.ifname .. "."
+					end
+				else
+					warnings[#warnings + 1] = radio.band .. " radio is disabled; skipped RF scan for this band."
+				end
+				local summary = RF.score_band(radio, d, list, include_dfs)
+				summary.engine = engine
+				bands_out[#bands_out + 1] = summary
+				for _, n in ipairs(list) do all_neighbors[#all_neighbors + 1] = n end
+			end
+		end
+
+		table.sort(all_neighbors, function(a, b) return a.rssiDbm > b.rssiDbm end)
+		local out = {
+			ok = true,
+			cached = false,
+			cooldownSec = RF.COOLDOWN,
+			cooldownRemainingSec = RF.COOLDOWN,
+			scannedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ"),
+			scannedUptime = uptime(),
+			bands = bands_out,
+			neighbors = all_neighbors,
+			warnings = warnings,
+		}
+		if want == "all" then write_private(F.SCAN_CACHE, cjson.encode(out)) end
+		return out
+	end)
+	sh("rmdir " .. shell_quote(F.SCAN_LOCK))
+	if not ok then
+		log_msg("rf scan error: " .. tostring(res))
+		return fail("Wi-Fi channel scan failed unexpectedly.", 500)
+	end
+	return res
+end
+
+function RF.apply_channel(payload)
+	return change(function(cur, plan, ifaces)
+		plan.skipRollback = payload.skipRollback == true
+		local items = type(payload.changes) == "table" and payload.changes or { payload }
+		if #items == 0 then return "At least one channel change is required." end
+		for _, item in ipairs(items) do
+			if type(item) ~= "table" then return "Invalid channel change entry." end
+			local radio = RADIOS[item.radioId or ""]
+			if not radio and item.band then
+				radio = item.band == "5G" and RADIOS.wifi1 or (item.band == "2.4G" and RADIOS.wifi0 or nil)
+			end
+			local d = radio and cur:get_all("wireless", radio.id)
+			if not radio or not d then return "Unknown Wi-Fi radio." end
+			local cur_mode = current_mode(radio, d, ifaces)
+			local preset = (read_tx(radio, d))
+			local err = plan_radio(cur, plan, ifaces, {
+				radioId = radio.id,
+				mode = cur_mode and cur_mode.name or d.hwmode,
+				channel = item.channel,
+				bandwidth = item.bandwidth or read_bandwidth(d),
+				txPowerPreset = preset,
+			})
+			if err then return err end
+		end
+		return nil
+	end)
+end
+
 local cmd = arg[1] or ""
 local COMMANDS = {
 	get = cmd_get,
@@ -1833,7 +2494,10 @@ local COMMANDS = {
 	export = cmd_export,
 	import = cmd_import,
 	confirm = cmd_confirm,
+	scan_channels = RF.scan,
+	apply_channel = RF.apply_channel,
 	save_ssid = function(p)
+		p.restore = nil
 		return change(function(cur, plan, ifaces)
 			plan.skipRollback = p.skipRollback == true
 			return plan_ssid(cur, plan, ifaces, p) or plan_attached_radios(cur, plan, ifaces, p)
@@ -1859,6 +2523,7 @@ local COMMANDS = {
 		end)
 	end,
 	set_guest = function(p)
+		p.restore = nil
 		return change(function(cur, plan, ifaces)
 			plan.skipRollback = p.skipRollback == true
 			return plan_guest(cur, plan, ifaces, p) or plan_attached_radios(cur, plan, ifaces, p)
@@ -1870,7 +2535,9 @@ local COMMANDS = {
 		local _, enabled = guest_iface_state()
 		local ok = true
 		if enabled then ok = apply_guard() end
-		for vid in pairs(wanted_vlans(read_ifaces(uci.cursor()))) do ok = apply_vlan_guard(vid) and ok end
+		local lan_vids, wan_vids = wanted_vlans(read_ifaces(uci.cursor()))
+		for vid in pairs(lan_vids) do ok = apply_vlan_guard(vid) and ok end
+		for vid in pairs(wan_vids) do ok = WAN_VLAN.apply_guard(vid) and ok end
 		ok = apply_band_isolation() and ok
 		return { ok = ok }
 	end,

@@ -553,6 +553,8 @@ export interface WifiRadioInfo {
   ssidIds: string[]
 }
 
+export type WifiVlanMode = 'lan_routed' | 'wan_bridge'
+
 export interface WifiSsidInfo {
   sectionId: string
   radioId: string
@@ -561,6 +563,10 @@ export interface WifiSsidInfo {
   /** Extra networks only: entries that share a slot are one network on two bands */
   slot?: number
   vlanId?: number
+  /** Local routed VLAN on LAN ports (switch1 / eth1.<vid>) vs pure L2 WAN bridge (eth0.<vid>) */
+  vlanMode?: WifiVlanMode
+  /** Underlying tagged interface (e.g. eth1.10 or eth0.100) */
+  vlanInterface?: string
   /** True only while the VLAN bridge and its firewall rules are verified on the router */
   vlanActive?: boolean
   subnet?: string
@@ -611,7 +617,12 @@ export interface WifiOverviewResponse {
   radios: WifiRadioInfo[]
   ssids: WifiSsidInfo[]
   /** Missing on backends that cannot add networks */
-  extraNetworks?: { max: number; free: number; vlan?: { min: number; max: number } }
+  extraNetworks?: {
+    max: number
+    free: number
+    vlan?: { min: number; max: number }
+    wanVlan?: { min: number; max: number; parent?: string }
+  }
   guest: WifiGuestConfig
   adminConnection?: WifiAdminConnection
   pendingConfirm?: WifiPendingConfirm | null
@@ -622,6 +633,8 @@ export interface WifiQrTarget {
   sectionId?: string
   ssid: string
   band: WifiBand
+  /** Dual-band extra networks carry both bands so modal and exported cards display both */
+  bands?: WifiBand[]
   role: 'primary' | 'guest'
   encryption: WifiEncryption
   hidden?: boolean
@@ -654,6 +667,8 @@ export interface SaveWifiNetworkPayload {
   isolate: boolean
   /** 0 means the main LAN */
   vlanId: number
+  /** 'lan_routed' (switch1/eth1 + Ruijie DHCP) or 'wan_bridge' (eth0 L2 passthrough, e.g. MikroTik Hotspot) */
+  vlanMode?: WifiVlanMode
   bands: WifiBand[]
   enabled: boolean
   radios?: SaveWifiRadioPayload[]
@@ -681,6 +696,76 @@ export interface SetGuestWifiPayload {
   durationHours: number
   bandwidthCapKbps?: number
   radios?: SaveWifiRadioPayload[]
+  skipRollback?: boolean
+}
+
+export interface WifiNeighborAp {
+  bssid: string
+  ssid: string
+  hidden?: boolean
+  band: WifiBand
+  channel: number
+  widthMhz: number
+  rssiDbm: number
+  encryption: string
+}
+
+export interface WifiChannelScore {
+  channel: number
+  dfs?: boolean
+  maxWidthMhz: number
+  score: number
+  neighborCount: number
+  overlapCount: number
+  maxRssiDbm?: number
+  nonOverlapping?: boolean
+}
+
+export interface WifiBandScanSummary {
+  radioId: string
+  band: WifiBand
+  status: 'up' | 'disabled'
+  configuredChannel: number | 'auto'
+  activeChannel: number
+  configuredWidth: WifiChannelWidth
+  activeWidthMhz: number
+  recommendedChannel: number
+  recommendedWidth: WifiChannelWidth
+  currentScore: number
+  recommendedScore: number
+  neighborCount: number
+  currentNeighborCount: number
+  currentMaxRssiDbm?: number
+  engine?: string
+  channels: WifiChannelScore[]
+}
+
+export interface WifiChannelScanResponse {
+  ok: boolean
+  cached?: boolean
+  simulated?: boolean
+  cooldownSec?: number
+  cooldownRemainingSec?: number
+  scannedAt: string
+  bands: WifiBandScanSummary[]
+  neighbors: WifiNeighborAp[]
+  warnings?: string[]
+  error?: string
+}
+
+export interface ApplyWifiChannelItem {
+  radioId: string
+  band?: WifiBand
+  channel: number | 'auto'
+  bandwidth?: WifiChannelWidth
+}
+
+export interface ApplyWifiChannelPayload {
+  radioId?: string
+  band?: WifiBand
+  channel?: number | 'auto'
+  bandwidth?: WifiChannelWidth
+  changes?: ApplyWifiChannelItem[]
   skipRollback?: boolean
 }
 

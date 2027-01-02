@@ -1,6 +1,7 @@
 import type {
   AlertConfig,
   AlertTemplateKey,
+  ApplyWifiChannelPayload,
   ArmMiniServer,
   ClientBlockMode,
   DashboardSettings,
@@ -19,6 +20,7 @@ import type {
   SaveWifiSsidPayload,
   SetGuestWifiPayload,
   SpeedtestStatus,
+  WifiChannelScanResponse,
   WifiOverviewResponse,
   TrafficHistoryResponse,
   TrafficQuotaConfig,
@@ -527,7 +529,7 @@ export async function importDashboardBackup(
 ): Promise<{
   ok: boolean
   restored?: string[]
-  wifi?: { ok: boolean; requiresConfirm?: boolean; error?: string }
+  wifi?: { ok: boolean; requiresConfirm?: boolean; warnings?: string[]; error?: string }
   error?: string
 }> {
   const base = getApiBase(settings)
@@ -544,13 +546,20 @@ export async function importDashboardBackup(
     const { data, parseError } = await safeReadJson(res)
     if (parseError) return { ok: false, error: parseError }
     if (res.ok && data.ok === true) {
+      const rawWifi = data.wifi && typeof data.wifi === 'object' ? (data.wifi as Record<string, unknown>) : null
       return {
         ok: true,
         restored: Array.isArray(data.restored) ? (data.restored as string[]) : undefined,
-        wifi:
-          data.wifi && typeof data.wifi === 'object'
-            ? (data.wifi as { ok: boolean; requiresConfirm?: boolean; error?: string })
-            : undefined,
+        wifi: rawWifi
+          ? {
+              ok: rawWifi.ok === true,
+              requiresConfirm: Boolean(rawWifi.requiresConfirm),
+              warnings: Array.isArray(rawWifi.warnings)
+                ? rawWifi.warnings.filter((w): w is string => typeof w === 'string')
+                : undefined,
+              error: typeof rawWifi.error === 'string' ? rawWifi.error : undefined,
+            }
+          : undefined,
       }
     }
     if (isOutdatedActionFallback(res, data)) return { ok: false, error: OUTDATED_BACKEND_ERROR }
@@ -2303,6 +2312,100 @@ export async function setGuestWifi(
       error:
         (typeof data.error === 'string' && data.error) ||
         `Failed to update Guest Wi-Fi (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function scanWifiChannels(
+  settings: DashboardSettings,
+  options: { band?: '2.4G' | '5G' | 'all'; includeDfs?: boolean } = {}
+): Promise<{ ok: boolean; data?: WifiChannelScanResponse; unsupported?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=scan_wifi_channels`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          band: options.band ?? 'all',
+          includeDfs: Boolean(options.includeDfs),
+        }),
+      },
+      28000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, unsupported: true, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      const parsed = data as unknown as WifiChannelScanResponse
+      return {
+        ok: true,
+        data: {
+          ok: true,
+          cached: Boolean(parsed.cached),
+          cooldownSec: typeof parsed.cooldownSec === 'number' ? parsed.cooldownSec : 15,
+          cooldownRemainingSec:
+            typeof parsed.cooldownRemainingSec === 'number' ? parsed.cooldownRemainingSec : 0,
+          scannedAt: typeof parsed.scannedAt === 'string' ? parsed.scannedAt : new Date().toISOString(),
+          bands: Array.isArray(parsed.bands) ? parsed.bands : [],
+          neighbors: Array.isArray(parsed.neighbors) ? parsed.neighbors : [],
+          warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+        },
+      }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Wi-Fi channel scan failed (HTTP ${res.status})`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach router API',
+    }
+  }
+}
+
+export async function applyWifiChannel(
+  settings: DashboardSettings,
+  payload: ApplyWifiChannelPayload
+): Promise<{ ok: boolean; requiresConfirm?: boolean; unsupported?: boolean; error?: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(
+      `${base}?action=apply_wifi_channel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      12000
+    )
+    const { data, parseError } = await safeReadJson(res)
+    if (isUnsupportedWifiAction(res, data)) {
+      return { ok: false, unsupported: true, error: OUTDATED_BACKEND_ERROR }
+    }
+    if (parseError) return { ok: false, error: parseError }
+    if (res.ok && data.ok === true) {
+      return {
+        ok: true,
+        requiresConfirm: Boolean(data.requiresConfirm),
+      }
+    }
+    return {
+      ok: false,
+      error:
+        (typeof data.error === 'string' && data.error) ||
+        `Failed to apply channel change (HTTP ${res.status})`,
     }
   } catch (err) {
     return {

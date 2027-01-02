@@ -100,7 +100,7 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands", "daily", "weekly", "monthly", "clientSchedules", "blockedDomains", "enabledCategories", "activeBlockedMacs", "activeRuleIds", "scheduledBlockedMacs", "radios", "ssids", "allowedChannels", "supportedModes", "supportedBandwidths", "ssidIds", "warnings" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "days", "bands", "daily", "weekly", "monthly", "clientSchedules", "blockedDomains", "enabledCategories", "activeBlockedMacs", "activeRuleIds", "scheduledBlockedMacs", "radios", "ssids", "allowedChannels", "supportedModes", "supportedBandwidths", "ssidIds", "warnings", "neighbors", "channels" }
 
 local SCHED = {}
 
@@ -2252,7 +2252,7 @@ function CFG.wifi(command, payload)
 	end
 	local http = tonumber(res.http)
 	res.http = nil
-	local names = { [400] = "400 Bad Request", [404] = "404 Not Found", [409] = "409 Conflict", [500] = "500 Internal Server Error" }
+	local names = { [400] = "400 Bad Request", [404] = "404 Not Found", [409] = "409 Conflict", [429] = "429 Too Many Requests", [500] = "500 Internal Server Error" }
 	return res, http and (names[http] or names[500]) or nil
 end
 
@@ -2264,6 +2264,8 @@ CFG.WIFI_ACTIONS = {
 	delete_wifi_network = "delete_network",
 	set_guest_wifi = "set_guest",
 	confirm_wifi = "confirm",
+	scan_wifi_channels = "scan_channels",
+	apply_wifi_channel = "apply_channel",
 }
 
 -- Main CGI dispatcher

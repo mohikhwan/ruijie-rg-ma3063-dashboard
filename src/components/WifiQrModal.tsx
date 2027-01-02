@@ -24,6 +24,7 @@ import {
   downloadWifiQrSvg,
   encodeWifiQr,
   formatWifiEncryptionLabel,
+  formatWifiQrBandLabel,
   resolveWifiQrSecurity,
 } from '../utils/wifiQr'
 
@@ -179,9 +180,12 @@ export const WifiQrModal: React.FC<WifiQrModalProps> = ({
 
   const secLabel = formatWifiEncryptionLabel(target.encryption)
   const isGuest = target.role === 'guest'
+  const bandBadgeLabel = formatWifiQrBandLabel(target)
+  const isDualBand = Boolean(target.bands && target.bands.length > 1)
   const cardMeta = {
     ssid: target.ssid,
     band: target.band,
+    bands: target.bands,
     role: target.role,
     encryption: target.encryption,
     hidden: target.hidden,
@@ -248,13 +252,15 @@ export const WifiQrModal: React.FC<WifiQrModalProps> = ({
                   className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 ${
                     isGuest
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                      : target.band === '5G'
-                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : isDualBand
+                        ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                        : target.band === '5G'
+                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                   }`}
                 >
                   <Wifi className="h-3 w-3" />
-                  {isGuest ? 'Guest · 2.4 GHz' : `${target.band === '5G' ? '5 GHz' : '2.4 GHz'}`}
+                  {bandBadgeLabel || (target.band === '5G' ? '5 GHz' : '2.4 GHz')}
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-slate-600 dark:bg-white/10 dark:text-slate-300">
                   <Shield className="h-3 w-3" />

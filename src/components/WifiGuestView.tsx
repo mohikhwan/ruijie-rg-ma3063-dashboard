@@ -16,6 +16,7 @@ import {
   Pencil,
   Plus,
   QrCode,
+  Radar,
   Radio,
   RotateCcw,
   ShieldCheck,
@@ -38,6 +39,7 @@ import type {
   WifiRadioInfo,
   WifiSsidInfo,
   WifiTxPowerPreset,
+  WifiVlanMode,
 } from '../types/dashboard'
 import {
   confirmWifiChange,
@@ -50,6 +52,7 @@ import {
   setGuestWifi,
 } from '../services/api'
 import { formatWifiEncryptionLabel } from '../utils/wifiQr'
+import { WifiChannelAnalyzer } from './WifiChannelAnalyzer'
 import { WifiQrModal } from './WifiQrModal'
 
 const POLL_MS = 10000
@@ -440,11 +443,13 @@ function groupNetworks(data: WifiOverviewResponse): NetworkItem[] {
   return out.sort((a, b) => order[a.kind] - order[b.kind])
 }
 
-function shareTarget(s: WifiSsidInfo): WifiQrTarget {
+function shareTarget(item: NetworkItem): WifiQrTarget {
+  const s = item.main
   return {
     sectionId: s.sectionId,
     ssid: s.ssid,
     band: s.band,
+    bands: item.bands,
     role: s.role === 'guest' ? 'guest' : 'primary',
     encryption: s.encryption,
     hidden: s.hidden,
@@ -551,6 +556,7 @@ function toggleNetwork(settings: DashboardSettings, data: WifiOverviewResponse, 
             hidden: main.hidden,
             isolate: Boolean(main.isolate),
             vlanId: main.vlanId ?? 0,
+            vlanMode: main.vlanId ? (main.vlanMode ?? 'lan_routed') : undefined,
             bands: item.bands,
             enabled: on,
             skipRollback: skipRollback || undefined,
@@ -662,12 +668,15 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
 
   const [creds, setCreds] = useState<Credentials>({
     ssid: main?.ssid ?? '',
-    encryption: main ? main.encryption : 'psk2',
+    encryption: main ? (main.encryption || 'none') : 'psk2',
     key: '',
     hidden: main?.hidden ?? false,
   })
   const [bands, setBands] = useState<WifiBand[]>(item?.bands ?? ['2.4G', '5G'])
   const [isolate, setIsolate] = useState(kind === 'guest' ? true : Boolean(main?.isolate))
+  const [vlanMode, setVlanMode] = useState<'none' | WifiVlanMode>(
+    main?.vlanId ? (main.vlanMode ?? 'lan_routed') : 'none'
+  )
   const [vlan, setVlan] = useState(main?.vlanId ? String(main.vlanId) : '')
   const [hours, setHours] = useState(guest.durationHours)
   const [cap, setCap] = useState(guest.bandwidthCapKbps ?? 0)
@@ -700,20 +709,36 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
   }, [activeRadios, activeRadioBand])
 
   const hasPassword = main?.hasPassword ?? false
-  const vlanRange = data.extraNetworks?.vlan
+  const lanVlanRange = data.extraNetworks?.vlan
+  const wanVlanRange = data.extraNetworks?.wanVlan ?? { min: 2, max: 4094, parent: 'eth0' }
+  const wanVlanSupportedOnBackend = Boolean(data.extraNetworks?.wanVlan)
   const canEditBands = kind === 'extra'
-  const canEditVlan = kind === 'extra' && Boolean(vlanRange)
+  const canEditVlan = kind === 'extra'
   const canEditIsolate = kind !== 'guest'
 
-  const vlanId = canEditVlan ? (vlan === '' ? 0 : Number(vlan)) : (main?.vlanId ?? 0)
+  const initialVlanMode: 'none' | WifiVlanMode = main?.vlanId ? (main.vlanMode ?? 'lan_routed') : 'none'
+  const activeVlanRange = vlanMode === 'wan_bridge' ? wanVlanRange : lanVlanRange
+  const vlanId = canEditVlan ? (vlanMode === 'none' ? 0 : vlan === '' ? -1 : Number(vlan)) : (main?.vlanId ?? 0)
   const vlanError =
-    canEditVlan &&
-    vlanRange &&
-    vlanId !== 0 &&
-    (!Number.isInteger(vlanId) || vlanId < vlanRange.min || vlanId > vlanRange.max)
-      ? `Use a number from ${vlanRange.min} to ${vlanRange.max}. The router uses 1 to 4 itself.`
+    canEditVlan && vlanMode !== 'none'
+      ? !activeVlanRange
+        ? 'Local routed VLANs are not available in the current router work mode.'
+        : vlan === ''
+          ? `Enter a VLAN ID (${activeVlanRange.min}–${activeVlanRange.max}).`
+          : !Number.isInteger(vlanId) || vlanId < activeVlanRange.min || vlanId > activeVlanRange.max
+            ? vlanMode === 'wan_bridge'
+              ? `Use a WAN VLAN ID from ${activeVlanRange.min} to ${activeVlanRange.max}.`
+              : `Use a Local VLAN ID from ${activeVlanRange.min} to ${activeVlanRange.max}. The router uses 1 to 4 for its own LAN ports.`
+            : null
       : null
-  const vlanChanged = canEditVlan && vlanId !== (main?.vlanId ?? 0)
+  const effectiveVlanId = canEditVlan && vlanMode !== 'none' ? Math.max(0, vlanId) : 0
+  const vlanChanged =
+    canEditVlan &&
+    (vlanMode !== initialVlanMode || effectiveVlanId !== (main?.vlanId ?? 0))
+  const lanSwitchWillChange =
+    kind === 'extra' &&
+    vlanChanged &&
+    (vlanMode === 'lan_routed' || initialVlanMode === 'lan_routed')
 
   const invalid =
     ssidError(creds.ssid) !== null ||
@@ -777,7 +802,7 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
 
   const notes: string[] = []
   if ((networkChanged && live && (kind !== 'guest' || credsChanged)) || anyRadioCoreChanged) {
-    notes.push(...restartNotes(data, kind === 'extra' && vlanChanged, skipRollback))
+    notes.push(...restartNotes(data, lanSwitchWillChange, skipRollback))
     if (main && (creds.ssid !== main.ssid || creds.key || creds.encryption !== main.encryption)) {
       notes.push('Devices on this network have to join again, including cameras and smart home devices.')
     }
@@ -794,8 +819,13 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
       )
     }
   }
-  if (kind === 'extra' && vlanChanged && vlanId !== 0) {
-    notes.push('Devices on this VLAN cannot open this dashboard or start connections to your LAN.')
+  if (kind === 'extra' && vlanChanged && vlanMode === 'lan_routed' && effectiveVlanId !== 0) {
+    notes.push('Local Routed VLAN: devices receive DHCP from Ruijie, cannot open this dashboard, and cannot initiate connections to your Main LAN.')
+  }
+  if (kind === 'extra' && vlanChanged && vlanMode === 'wan_bridge' && effectiveVlanId !== 0) {
+    notes.push(
+      `WAN VLAN Bridge: traffic bridges directly to ${wanVlanRange.parent ?? 'eth0'}.${effectiveVlanId} (Layer-2 passthrough) with no DHCP or NAT on Ruijie. Active PPPoE WAN and Local Routed VLANs stay uninterrupted.`
+    )
   }
   if (kind === 'guest' && cap > 0 && cap !== guest.bandwidthCapKbps) {
     notes.push('A speed limit turns off hardware acceleration, which can lower top speeds for the whole network.')
@@ -828,7 +858,8 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
         ...shared,
         slot: item?.slot,
         isolate,
-        vlanId,
+        vlanId: effectiveVlanId,
+        vlanMode: vlanMode === 'none' ? undefined : vlanMode,
         bands,
         enabled: live,
         radios: radioPayloads,
@@ -909,9 +940,11 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
             ? `Main network on ${bandLabel(item?.bands[0] ?? '2.4G')} · includes shared radio settings`
             : item
               ? item.main.vlanId
-                ? `Extra network on VLAN ${item.main.vlanId}${item.main.subnet ? `, router address ${item.main.subnet}` : ''}`
+                ? item.main.vlanMode === 'wan_bridge'
+                  ? `Extra network on WAN VLAN ${item.main.vlanId} (${item.main.vlanInterface || `eth0.${item.main.vlanId}`} L2 bridge)`
+                  : `Extra network on Local Routed VLAN ${item.main.vlanId}${item.main.subnet ? `, router address ${item.main.subnet}` : ''}`
                 : 'Extra network on your LAN · includes shared radio settings'
-              : 'Configure SSID, VLAN, isolation and shared radio settings'
+              : 'Configure SSID, VLAN mode, isolation and shared radio settings'
       }
       maxWidthClass="max-w-xl"
       busy={busy}
@@ -939,7 +972,7 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
         <CredentialFields
           value={creds}
           onChange={setCreds}
-          current={main ? main.encryption : 'psk2'}
+          current={main ? (main.encryption || 'none') : 'psk2'}
           hasPassword={hasPassword}
           onReveal={() => (main ? onReveal(main.sectionId) : Promise.resolve(null))}
         />
@@ -950,15 +983,18 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
           <div className="grid grid-cols-2 gap-2">
             {(['2.4G', '5G'] as const).map((band) => {
               const on = bands.includes(band)
+              const missingBand = bands.length === 0
               return (
                 <label
                   key={band}
-                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors ${
+                  className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-all ${
                     canEditBands ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
                   } ${
                     on
-                      ? 'border-sky-500 bg-sky-500/10 text-sky-800 dark:text-sky-200'
-                      : 'border-slate-200/90 text-slate-600 dark:border-white/10 dark:text-slate-300'
+                      ? 'border-sky-500 bg-sky-500/12 text-sky-900 shadow-xs ring-1 ring-sky-500/25 dark:border-sky-400/75 dark:bg-sky-500/18 dark:text-sky-100'
+                      : missingBand
+                        ? 'border-rose-400/90 bg-white/90 text-slate-700 shadow-2xs hover:border-rose-500 dark:border-rose-500/60 dark:bg-slate-900/60 dark:text-slate-200'
+                        : 'border-slate-300/90 bg-white/90 text-slate-700 shadow-2xs hover:border-sky-400/70 hover:bg-white dark:border-white/20 dark:bg-slate-900/60 dark:text-slate-200 dark:hover:border-sky-400/50 dark:hover:bg-slate-900/80'
                   }`}
                 >
                   <input
@@ -986,34 +1022,123 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
           )}
         </fieldset>
 
-        {/* VLAN ID — synchronized across Add and Edit */}
-        <Field
-          label="VLAN ID (optional)"
-          error={vlanError}
-          hint={
-            kind === 'primary'
-              ? 'Main networks always stay on your primary LAN (br-lan).'
-              : kind === 'guest'
-                ? 'Guest Wi-Fi automatically uses its own isolated subnet (br-guest).'
-                : !vlanRange
-                  ? 'VLAN tagging is not available in the current router work mode.'
-                  : vlanId === 0
-                    ? 'Leave empty to use your main LAN.'
-                    : 'Gets its own subnet with internet access. Sent tagged on all LAN ports for managed switches and access points.'
-          }
-        >
-          <input
-            className={FIELD}
-            inputMode="numeric"
-            maxLength={4}
-            autoComplete="off"
-            disabled={!canEditVlan}
-            placeholder={kind === 'guest' ? 'Isolated Guest (br-guest)' : 'Main LAN'}
-            aria-label="VLAN ID"
-            value={canEditVlan ? vlan : ''}
-            onChange={(e) => setVlan(e.target.value.replace(/\D/g, ''))}
-          />
-        </Field>
+        {/* VLAN Mode & ID — synchronized across Add and Edit */}
+        <div className="space-y-2.5">
+          <fieldset>
+            <legend className="mb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Network / VLAN Mode
+            </legend>
+            {canEditVlan ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    {
+                      id: 'none' as const,
+                      title: 'Main LAN',
+                      desc: 'No VLAN (br-lan)',
+                      activeCls:
+                        'border-sky-500 bg-sky-500/12 text-sky-900 ring-1 ring-sky-500/25 dark:border-sky-400/75 dark:bg-sky-500/18 dark:text-sky-100',
+                    },
+                    {
+                      id: 'lan_routed' as const,
+                      title: 'Local Routed VLAN',
+                      desc: 'LAN 1–4 tagged + Ruijie DHCP',
+                      activeCls:
+                        'border-teal-500 bg-teal-500/12 text-teal-900 ring-1 ring-teal-500/25 dark:border-teal-400/75 dark:bg-teal-500/18 dark:text-teal-100',
+                      disabled: !lanVlanRange,
+                    },
+                    {
+                      id: 'wan_bridge' as const,
+                      title: 'WAN VLAN Bridge',
+                      desc: `${wanVlanRange.parent ?? 'eth0'} L2 · MikroTik Hotspot`,
+                      activeCls:
+                        'border-amber-500 bg-amber-500/12 text-amber-900 ring-1 ring-amber-500/25 dark:border-amber-400/75 dark:bg-amber-500/18 dark:text-amber-100',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const selected = vlanMode === opt.id
+                  const isDisabled = 'disabled' in opt && Boolean(opt.disabled)
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isDisabled}
+                      onClick={() => {
+                        setVlanMode(opt.id)
+                        if (opt.id === 'none') setVlan('')
+                      }}
+                      className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
+                        selected
+                          ? `${opt.activeCls} shadow-xs`
+                          : 'border-slate-300/90 bg-white/90 text-slate-700 shadow-2xs hover:border-sky-400/70 hover:bg-white dark:border-white/20 dark:bg-slate-900/60 dark:text-slate-200 dark:hover:border-sky-400/50'
+                      }`}
+                    >
+                      <span className="text-xs font-semibold">{opt.title}</span>
+                      <span className="mt-0.5 text-[10.5px] leading-snug opacity-80">{opt.desc}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <input
+                className={FIELD}
+                disabled
+                aria-label="Network / VLAN Mode"
+                value={kind === 'guest' ? 'Isolated Guest Subnet (br-guest)' : 'Main LAN (br-lan)'}
+              />
+            )}
+            {!canEditVlan && (
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {kind === 'guest'
+                  ? 'Guest Wi-Fi automatically uses its own isolated subnet (br-guest).'
+                  : 'Main networks always stay on your primary LAN (br-lan).'}
+              </p>
+            )}
+          </fieldset>
+
+          {canEditVlan && vlanMode !== 'none' && (
+            <Field
+              label={vlanMode === 'wan_bridge' ? 'WAN VLAN ID' : 'Local VLAN ID'}
+              error={vlanError}
+              hint={
+                vlanMode === 'wan_bridge'
+                  ? `Pure Layer-2 bridge to WAN port (${wanVlanRange.parent ?? 'eth0'}.${vlan || '<id>'}). No DHCP or NAT on Ruijie — clients get IP and captive login directly from upstream (e.g. MikroTik Hotspot) while PPPoE WAN & Local VLANs stay active.`
+                  : 'Tagged on LAN ports 1–4 (eth1.<id>). Gets its own isolated subnet & DHCP server on Ruijie.'
+              }
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  className={FIELD}
+                  inputMode="numeric"
+                  maxLength={4}
+                  autoComplete="off"
+                  placeholder={vlanMode === 'wan_bridge' ? 'e.g. 100 (2–4094)' : 'e.g. 10 (5–4094)'}
+                  aria-label="VLAN ID"
+                  value={vlan}
+                  onChange={(e) => setVlan(e.target.value.replace(/\D/g, ''))}
+                />
+                {vlan && !vlanError && (
+                  <span
+                    className={`font-mono-tabular shrink-0 rounded-xl px-2.5 py-2 text-[11px] font-semibold ${
+                      vlanMode === 'wan_bridge'
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                        : 'bg-teal-500/15 text-teal-800 dark:text-teal-200'
+                    }`}
+                  >
+                    {vlanMode === 'wan_bridge'
+                      ? `${wanVlanRange.parent ?? 'eth0'}.${vlan} (L2)`
+                      : `eth1.${vlan} (L3)`}
+                  </span>
+                )}
+              </div>
+              {vlanMode === 'wan_bridge' && !wanVlanSupportedOnBackend && (
+                <span className="mt-1.5 block rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                  Deploy the updated dashboard-wifi-manager script to the router to activate WAN VLAN Bridge.
+                </span>
+              )}
+            </Field>
+          )}
+        </div>
 
         {/* Client isolation — synchronized across Add and Edit */}
         <Toggle
@@ -1274,15 +1399,20 @@ const NetworkCard: React.FC<{
         ? TX_OPTIONS.find((o) => o.id === itemRadios[0].txPowerPreset)?.label ?? '—'
         : itemRadios.map((r) => TX_OPTIONS.find((o) => o.id === r.txPowerPreset)?.label ?? '—').join(' / ')
 
+  const isWanVlan = Boolean(main.vlanId && main.vlanMode === 'wan_bridge')
+  const isLanVlan = Boolean(main.vlanId && !isWanVlan)
+
   const iconGradient = !main.enabled
     ? 'bg-slate-200/80 text-slate-400 dark:bg-white/[0.06] dark:text-slate-500'
     : item.kind === 'guest'
       ? 'bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white shadow-md shadow-violet-500/25'
-      : item.kind === 'extra'
-        ? 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-md shadow-teal-500/25'
-        : item.bands[0] === '5G'
-          ? 'bg-gradient-to-br from-indigo-500 to-sky-500 text-white shadow-md shadow-indigo-500/25'
-          : 'bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-md shadow-sky-500/25'
+      : isWanVlan
+        ? 'bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-500/25'
+        : item.kind === 'extra'
+          ? 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-md shadow-teal-500/25'
+          : item.bands[0] === '5G'
+            ? 'bg-gradient-to-br from-indigo-500 to-sky-500 text-white shadow-md shadow-indigo-500/25'
+            : 'bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-md shadow-sky-500/25'
 
   const networkTitle = guest
     ? guest.isolationActive
@@ -1290,18 +1420,22 @@ const NetworkCard: React.FC<{
       : guest.enabled
         ? 'No isolation'
         : 'Guest Subnet'
-    : main.vlanId
-      ? `VLAN ${main.vlanId}`
-      : 'Main LAN'
+    : isWanVlan
+      ? `WAN VLAN ${main.vlanId}`
+      : isLanVlan
+        ? `LAN VLAN ${main.vlanId}`
+        : 'Main LAN'
   const networkSub = guest
     ? speedCapLabel
       ? `Cap ${speedCapLabel}`
       : minutesLeft !== null && main.enabled
         ? `Off in ${Math.floor(minutesLeft / 60)}h ${minutesLeft % 60}m`
         : 'Internet only'
-    : main.vlanId
-      ? main.subnet || 'Tagged VLAN'
-      : 'br-lan'
+    : isWanVlan
+      ? `${main.vlanInterface || `eth0.${main.vlanId}`} · L2 Bridge`
+      : isLanVlan
+        ? main.subnet ? `${main.subnet} · Routed` : `${main.vlanInterface || `eth1.${main.vlanId}`} · Routed`
+        : 'br-lan'
 
   const roleBadge =
     item.kind === 'guest'
@@ -1365,10 +1499,13 @@ const NetworkCard: React.FC<{
                     className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold ${
                       main.enabled && !main.vlanActive
                         ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                        : 'bg-teal-500/15 text-teal-800 dark:text-teal-200'
+                        : isWanVlan
+                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                          : 'bg-teal-500/15 text-teal-800 dark:text-teal-200'
                     }`}
                   >
-                    VLAN {main.vlanId}
+                    {isWanVlan ? <Globe className="h-3 w-3" /> : <Network className="h-3 w-3" />}
+                    {isWanVlan ? `WAN VLAN ${main.vlanId} · Bridge` : `LAN VLAN ${main.vlanId} · Routed`}
                     {main.enabled && !main.vlanActive ? '!' : ''}
                   </span>
                 )}
@@ -1450,10 +1587,27 @@ const NetworkCard: React.FC<{
 
           <div className="min-w-0">
             <dt className="flex items-center gap-1 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
-              {guest || main.vlanId ? <Network className="h-3 w-3 text-slate-400" /> : <Signal className="h-3 w-3 text-slate-400" />}
+              {isWanVlan ? (
+                <Globe className="h-3 w-3 text-amber-500" />
+              ) : isLanVlan ? (
+                <Network className="h-3 w-3 text-teal-500" />
+              ) : guest ? (
+                <Network className="h-3 w-3 text-violet-500" />
+              ) : (
+                <Signal className="h-3 w-3 text-slate-400" />
+              )}
               Network
             </dt>
-            <dd className="mt-0.5 truncate text-xs font-semibold text-slate-800 dark:text-slate-100" title={networkTitle}>
+            <dd
+              className={`mt-0.5 truncate text-xs font-semibold ${
+                isWanVlan
+                  ? 'text-amber-800 dark:text-amber-300'
+                  : isLanVlan
+                    ? 'text-teal-800 dark:text-teal-300'
+                    : 'text-slate-800 dark:text-slate-100'
+              }`}
+              title={networkTitle}
+            >
               {networkTitle}
             </dd>
             <dd className="font-mono-tabular truncate text-[10.5px] text-slate-400 dark:text-slate-500" title={networkSub}>
@@ -1516,7 +1670,11 @@ const NetworkCard: React.FC<{
   )
 }
 
-export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ settings }) => {
+export const WifiGuestView: React.FC<{
+  settings: DashboardSettings
+  onPendingConfirmChange?: (pending: boolean) => void
+}> = ({ settings, onPendingConfirmChange }) => {
+  const [activeTab, setActiveTab] = useState<'networks' | 'analyzer'>('networks')
   const [data, setData] = useState<WifiOverviewResponse | null>(null)
   const [state, setState] = useState<'loading' | 'ready' | 'unsupported' | 'error'>('loading')
   const [error, setError] = useState<string | null>(null)
@@ -1552,6 +1710,9 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
 
   const pending = data?.pendingConfirm ?? null
   const isPending = pending !== null
+  useEffect(() => {
+    if (state === 'ready') onPendingConfirmChange?.(isPending)
+  }, [state, isPending, onPendingConfirmChange])
   useEffect(() => {
     let active = true
     let timer: ReturnType<typeof setTimeout>
@@ -1746,6 +1907,95 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
         </p>
       ))}
 
+      {/* Compact Workspace Sub-Navigation Bar (consistent with NetworkView) */}
+      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 sm:px-4">
+        <div
+          className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]"
+          role="tablist"
+          aria-label="Wi-Fi sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'networks'}
+            onClick={() => setActiveTab('networks')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'networks'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Wifi className="h-3.5 w-3.5" />
+            Wi-Fi &amp; Guest
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isPending
+                  ? 'bg-amber-500 animate-pulse-dot'
+                  : activeNetworkCount > 0
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-400'
+              }`}
+            />
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'analyzer'}
+            onClick={() => setActiveTab('analyzer')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'analyzer'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Radar className="h-3.5 w-3.5" />
+            Channel Analyzer &amp; RF
+          </button>
+        </div>
+
+        {/* Live Wi-Fi Quick Glance */}
+        <div className="flex flex-wrap items-center gap-3 font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
+            {activeNetworkCount}/{networks.length} active
+          </span>
+          <span className="inline-flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400">
+            <Users className="h-3 w-3" />
+            {totalClients} clients
+          </span>
+          {data.radios.length > 0 && (
+            <span className="hidden items-center gap-1 sm:inline-flex">
+              {data.radios.map((r, idx) => (
+                <React.Fragment key={r.id}>
+                  {idx > 0 && ' · '}
+                  {bandLabel(r.band)}{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    Ch {r.activeChannel ?? r.channel}
+                  </strong>
+                </React.Fragment>
+              ))}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {activeTab === 'analyzer' ? (
+        <WifiChannelAnalyzer
+          settings={settings}
+          wifiData={data}
+          locked={locked}
+          onApplied={(res) => {
+            setNotice(
+              res.ok
+                ? res.requiresConfirm
+                  ? null
+                  : { ok: true, text: 'Channel change applied.' }
+                : { ok: false, text: res.error || 'Channel change failed.' }
+            )
+            void load()
+          }}
+        />
+      ) : (
+        <>
       {/* Overview Header + Live Radio Telemetry Bar */}
       <section className="glass-panel rounded-3xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1831,11 +2081,13 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
             locked={locked}
             onToggle={() => openReview(toggleNetwork(settings, data, item))}
             onEdit={() => setEditorItem(item)}
-            onShare={() => setShare(shareTarget(item.main))}
+            onShare={() => setShare(shareTarget(item))}
             onDelete={item.kind === 'extra' ? () => askDelete(item) : undefined}
           />
         ))}
       </div>
+        </>
+      )}
 
       {editorItem !== undefined && !isPending && <NetworkEditor {...editorProps} item={editorItem} />}
 

@@ -20,9 +20,22 @@ export interface QrMatrixResult {
 export interface WifiQrCardMeta {
   ssid: string
   band?: WifiBand
+  bands?: WifiBand[]
   role?: 'primary' | 'guest'
   encryption?: WifiEncryption | string
   hidden?: boolean
+}
+
+export function formatWifiQrBandLabel(meta: Pick<WifiQrCardMeta, 'role' | 'band' | 'bands'>): string {
+  if (meta.role === 'guest') return 'Guest · 2.4 GHz'
+  const list = meta.bands && meta.bands.length > 0 ? [...new Set(meta.bands)] : meta.band ? [meta.band] : []
+  if (list.length > 1) {
+    return list.map((b) => (b === '5G' ? '5 GHz' : '2.4 GHz')).join(' + ')
+  }
+  if (list.length === 1) {
+    return list[0] === '5G' ? '5 GHz' : '2.4 GHz'
+  }
+  return ''
 }
 
 export class QrCapacityError extends Error {
@@ -638,7 +651,8 @@ export function buildWifiQrCardSvg(qr: QrMatrixResult, meta: WifiQrCardMeta): st
   const scale = qrDisplaySize / totalModules
   const pathData = buildQrPathData(qr.modules, quietZone)
 
-  const bandLabel = meta.role === 'guest' ? 'Guest Wi-Fi · 2.4 GHz' : meta.band ? `Wi-Fi · ${meta.band}` : 'Wi-Fi Network'
+  const formattedBand = formatWifiQrBandLabel(meta)
+  const bandLabel = meta.role === 'guest' ? 'Guest Wi-Fi · 2.4 GHz' : formattedBand ? `Wi-Fi · ${formattedBand}` : 'Wi-Fi Network'
   const secLabel = formatWifiEncryptionLabel(meta.encryption)
   const subtitle = `${bandLabel} · ${secLabel}${meta.hidden ? ' · Hidden' : ''}`
 
@@ -706,7 +720,8 @@ export async function downloadWifiQrPng(qr: QrMatrixResult, meta: WifiQrCardMeta
   ctx.textAlign = 'center'
   ctx.fillText(meta.ssid, width / 2, 76, width - 80)
 
-  const bandLabel = meta.role === 'guest' ? 'Guest Wi-Fi · 2.4 GHz' : meta.band ? `Wi-Fi · ${meta.band}` : 'Wi-Fi Network'
+  const formattedBand = formatWifiQrBandLabel(meta)
+  const bandLabel = meta.role === 'guest' ? 'Guest Wi-Fi · 2.4 GHz' : formattedBand ? `Wi-Fi · ${formattedBand}` : 'Wi-Fi Network'
   const secLabel = formatWifiEncryptionLabel(meta.encryption)
   const subtitle = `${bandLabel} · ${secLabel}${meta.hidden ? ' · Hidden' : ''}`
   ctx.fillStyle = '#64748b'
