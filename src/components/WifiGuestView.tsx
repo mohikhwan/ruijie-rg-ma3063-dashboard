@@ -2,15 +2,24 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
+  Clock,
+  Dices,
   Eye,
   EyeOff,
+  Gauge,
+  Globe,
+  Info,
   Loader2,
+  Lock,
+  LockOpen,
+  Network,
   Pencil,
   Plus,
   QrCode,
+  Radio,
   RotateCcw,
   ShieldCheck,
-  SlidersHorizontal,
+  Signal,
   Trash2,
   Users,
   Wifi,
@@ -19,9 +28,11 @@ import {
 } from 'lucide-react'
 import type {
   DashboardSettings,
+  SaveWifiRadioPayload,
   WifiBand,
   WifiChannelWidth,
   WifiEncryption,
+  WifiMode,
   WifiOverviewResponse,
   WifiQrTarget,
   WifiRadioInfo,
@@ -46,9 +57,18 @@ const POLL_PENDING_MS = 2000
 
 const TX_OPTIONS: { id: WifiTxPowerPreset; label: string; hint: string }[] = [
   { id: 'low', label: 'Low', hint: 'Health mode, shortest range' },
-  { id: 'medium', label: 'Medium', hint: 'Balanced' },
+  { id: 'medium', label: 'Medium', hint: 'Balanced coverage' },
   { id: 'high', label: 'High', hint: 'Full coverage' },
 ]
+
+const SECURITY_OPTIONS: { value: WifiEncryption; label: string }[] = [
+  { value: 'none', label: 'None (Open — No Password)' },
+  { value: 'psk2', label: 'WPA2-PSK' },
+  { value: 'sae-mixed', label: 'WPA2 / WPA3' },
+  { value: 'psk-mixed', label: 'WPA / WPA2' },
+  { value: 'sae', label: 'WPA3-SAE' },
+]
+
 const DURATIONS = [
   { hours: 0, label: 'Always on' },
   { hours: 2, label: '2 hours' },
@@ -56,6 +76,7 @@ const DURATIONS = [
   { hours: 8, label: '8 hours' },
   { hours: 24, label: '24 hours' },
 ]
+
 const SPEED_CAPS = [
   { kbps: 0, label: 'No limit' },
   { kbps: 2000, label: '2 Mbps' },
@@ -65,8 +86,23 @@ const SPEED_CAPS = [
   { kbps: 50000, label: '50 Mbps' },
 ]
 
+const MODE_LABELS: Record<string, string> = {
+  'b/g/n/ax': 'B/G/N/AX (all devices)',
+  'b/g/n': 'B/G/N',
+  'b/g': 'B/G',
+  'n/ax': 'N + AX only',
+  g: 'G only',
+  b: 'B only',
+  n: 'N only',
+  'a/n/ac/ax': 'A/N/AC/AX (all devices)',
+  'a/n/ac': 'A/N/AC',
+  'a/n': 'A/N',
+  'ac/ax': 'AC + AX only',
+  ac: 'AC only',
+}
+
 const FIELD =
-  'w-full rounded-xl border border-slate-200/90 bg-white/85 px-3 py-2 text-sm text-slate-800 outline-none focus:border-sky-400 disabled:opacity-50 dark:border-white/10 dark:bg-slate-900/60 dark:text-slate-100'
+  'w-full rounded-xl border border-slate-200/90 bg-white/85 px-3 py-2 text-sm text-slate-800 outline-none transition-colors focus:border-sky-400 disabled:cursor-not-allowed disabled:bg-slate-100/80 disabled:text-slate-500 dark:border-white/10 dark:bg-slate-900/60 dark:text-slate-100 dark:disabled:bg-white/[0.03] dark:disabled:text-slate-400'
 const SELECT = `${FIELD} appearance-none bg-no-repeat pr-9`
 const SELECT_ARROW: React.CSSProperties = {
   backgroundImage:
@@ -74,30 +110,38 @@ const SELECT_ARROW: React.CSSProperties = {
   backgroundPosition: 'right 0.75rem center',
 }
 const PRIMARY =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50'
+  'inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50'
 const SECONDARY =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-sky-400/50 hover:text-sky-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200'
-
+  'inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-400/50 hover:text-sky-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:border-sky-400/40 dark:hover:text-sky-300'
 const DANGER =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-500/12 disabled:opacity-50 dark:text-rose-300'
-const ICON =
-  'rounded-lg p-2 text-slate-500 hover:bg-slate-900/[0.06] hover:text-sky-600 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-400 dark:hover:bg-white/10'
+  'inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-500/12 disabled:opacity-50 dark:text-rose-300'
 
 function bandLabel(band: string): string {
   return band === '5G' ? '5 GHz' : '2.4 GHz'
+}
+
+function modeLabel(mode: string): string {
+  return MODE_LABELS[mode] ?? mode
+}
+
+function formatSpeedCap(kbps?: number): string | null {
+  if (!kbps || kbps <= 0) return null
+  if (kbps >= 1000 && kbps % 1000 === 0) return `${kbps / 1000} Mbps`
+  return `${kbps} Kbps`
 }
 
 function ssidError(ssid: string): string | null {
   const bytes = new TextEncoder().encode(ssid).length
   if (bytes < 1) return 'Enter a network name.'
   if (bytes > 32) return `Network name is too long (${bytes} of 32 bytes).`
+  if (/[\x00-\x1f\x7f]/.test(ssid)) return 'Network name cannot contain control characters.'
   if (ssid.trim() !== ssid) return 'Network name cannot start or end with a space.'
   return null
 }
 
-function passwordError(key: string, required: boolean): string | null {
+function passwordError(key: string, required: boolean, encryption?: WifiEncryption): string | null {
   if (!key) return required ? 'Enter a password.' : null
-  if (/^[0-9a-fA-F]{64}$/.test(key)) return null
+  if (encryption !== 'sae' && /^[0-9a-fA-F]{64}$/.test(key)) return null
   if (key.length < 8 || key.length > 63) return 'Password must be 8 to 63 characters.'
   if (!/^[\x20-\x7e]+$/.test(key)) return 'Use letters, numbers and common symbols only.'
   return null
@@ -108,6 +152,38 @@ function passwordStrength(key: string): { label: string; bars: number; tone: str
   if (key.length >= 16 || (key.length >= 12 && kinds >= 3)) return { label: 'Strong', bars: 3, tone: 'bg-emerald-500' }
   if (key.length >= 10 && kinds >= 2) return { label: 'Fair', bars: 2, tone: 'bg-amber-500' }
   return { label: 'Weak', bars: 1, tone: 'bg-rose-500' }
+}
+
+function generateWifiPassword(length = 16): string {
+  const groups = [
+    'ABCDEFGHJKLMNPQRSTUVWXYZ',
+    'abcdefghijkmnopqrstuvwxyz',
+    '23456789',
+    '!@#$%&*-_',
+  ]
+  const all = groups.join('')
+  const randInt = (max: number): number => {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      const buf = new Uint32Array(1)
+      const limit = Math.floor(0x100000000 / max) * max
+      let n = 0
+      do {
+        crypto.getRandomValues(buf)
+        n = buf[0]
+      } while (n >= limit)
+      return n % max
+    }
+    return Math.floor(Math.random() * max)
+  }
+  const chars: string[] = groups.map((g) => g[randInt(g.length)])
+  while (chars.length < length) {
+    chars.push(all[randInt(all.length)])
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randInt(i + 1)
+    ;[chars[i], chars[j]] = [chars[j], chars[i]]
+  }
+  return chars.join('')
 }
 
 const Field: React.FC<{ label: string; error?: string | null; hint?: string; children: React.ReactNode }> = ({
@@ -127,26 +203,30 @@ const Field: React.FC<{ label: string; error?: string | null; hint?: string; chi
   </label>
 )
 
-const Toggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({
-  label,
-  checked,
-  onChange,
-  disabled,
-}) => (
-  <button
-    type="button"
-    role="switch"
-    aria-checked={checked}
-    aria-label={label}
-    disabled={disabled}
-    onClick={() => onChange(!checked)}
-    className="flex w-full items-center justify-between gap-3 py-1 text-left text-sm font-medium text-slate-700 disabled:opacity-50 dark:text-slate-200"
-  >
-    {label}
-    <span className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${checked ? 'bg-sky-600' : 'bg-slate-300 dark:bg-white/20'}`}>
-      <span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-all ${checked ? 'left-5' : 'left-1'}`} />
-    </span>
-  </button>
+const Toggle: React.FC<{
+  label: string
+  hint?: string
+  checked: boolean
+  onChange: (v: boolean) => void
+  disabled?: boolean
+}> = ({ label, hint, checked, onChange, disabled }) => (
+  <div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="flex w-full items-center justify-between gap-3 py-1 text-left text-sm font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-60 dark:text-slate-200"
+    >
+      <span>{label}</span>
+      <span className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${checked ? 'bg-sky-600' : 'bg-slate-300 dark:bg-white/20'}`}>
+        <span className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-xs transition-all ${checked ? 'left-5' : 'left-1'}`} />
+      </span>
+    </button>
+    {hint && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
+  </div>
 )
 
 interface Credentials {
@@ -156,7 +236,7 @@ interface Credentials {
   hidden: boolean
 }
 
-/** Name, security and password fields shared by the main networks and the guest network */
+/** Name, security (including None/Open) and password fields shared across all network forms */
 const CredentialFields: React.FC<{
   value: Credentials
   onChange: (next: Credentials) => void
@@ -167,10 +247,20 @@ const CredentialFields: React.FC<{
   const [show, setShow] = useState(false)
   const [revealing, setRevealing] = useState(false)
   const secured = value.encryption !== 'none'
-  const options: WifiEncryption[] = ['psk2', 'sae-mixed']
-  // Keep an unusual stock mode selectable so saving other fields does not change it silently
-  if (!options.includes(current)) options.unshift(current)
+  const options = [...SECURITY_OPTIONS]
+  if (current && !options.some((o) => o.value === current)) {
+    options.unshift({ value: current, label: formatWifiEncryptionLabel(current) })
+  }
   const strength = value.key ? passwordStrength(value.key) : null
+
+  const securityHint =
+    value.encryption === 'none'
+      ? 'Open network without a password. Anyone in range can connect.'
+      : value.encryption === 'sae-mixed'
+        ? 'Some older devices and cameras cannot join WPA2 / WPA3 networks.'
+        : value.encryption === 'sae'
+          ? 'WPA3-SAE only. Older WPA2-only devices cannot connect.'
+          : undefined
 
   const toggleShow = async () => {
     if (!show && !value.key && hasPassword) {
@@ -183,6 +273,11 @@ const CredentialFields: React.FC<{
     setShow((v) => !v)
   }
 
+  const handleGenerate = () => {
+    onChange({ ...value, key: generateWifiPassword(16) })
+    setShow(true)
+  }
+
   return (
     <div className="space-y-3">
       <Field label="Network name (SSID)" error={ssidError(value.ssid)}>
@@ -190,13 +285,11 @@ const CredentialFields: React.FC<{
           className={FIELD}
           value={value.ssid}
           autoComplete="off"
+          placeholder="e.g. Home-WiFi"
           onChange={(e) => onChange({ ...value, ssid: e.target.value })}
         />
       </Field>
-      <Field
-        label="Security"
-        hint={value.encryption === 'sae-mixed' ? 'Some older devices and cameras cannot join WPA2 / WPA3 networks.' : undefined}
-      >
+      <Field label="Security" hint={securityHint}>
         <select
           className={SELECT}
           style={SELECT_ARROW}
@@ -204,8 +297,8 @@ const CredentialFields: React.FC<{
           onChange={(e) => onChange({ ...value, encryption: e.target.value })}
         >
           {options.map((o) => (
-            <option key={o} value={o}>
-              {formatWifiEncryptionLabel(o)}
+            <option key={o.value} value={o.value}>
+              {o.label}
             </option>
           ))}
         </select>
@@ -213,8 +306,8 @@ const CredentialFields: React.FC<{
       {secured && (
         <Field
           label="Password"
-          error={passwordError(value.key, !hasPassword)}
-          hint={value.key ? undefined : 'Leave empty to keep the current password.'}
+          error={passwordError(value.key, !hasPassword, value.encryption)}
+          hint={value.key ? undefined : hasPassword ? 'Leave empty to keep the current password.' : 'Minimum 8 characters.'}
         >
           <span className="flex gap-2">
             <input
@@ -222,17 +315,28 @@ const CredentialFields: React.FC<{
               type={show ? 'text' : 'password'}
               value={value.key}
               autoComplete="new-password"
-              placeholder={hasPassword ? '••••••••' : ''}
+              placeholder={hasPassword ? '••••••••' : 'Enter Wi-Fi password'}
               onChange={(e) => onChange({ ...value, key: e.target.value })}
             />
             <button
               type="button"
               className={SECONDARY}
               aria-label={show ? 'Hide password' : 'Show password'}
+              title={show ? 'Hide password' : 'Show password'}
               disabled={revealing}
               onClick={() => void toggleShow()}
             >
               {revealing ? <Loader2 className="h-4 w-4 animate-spin" /> : show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              className={`${SECONDARY} shrink-0`}
+              aria-label="Generate strong password"
+              title="Generate strong 16-character password"
+              onClick={handleGenerate}
+            >
+              <Dices className="h-4 w-4" />
+              <span className="hidden sm:inline">Generate</span>
             </button>
           </span>
           {strength && (
@@ -261,10 +365,11 @@ interface Review {
   notes: string[]
   action: string
   danger?: boolean
-  run: () => Promise<ChangeResult>
+  supportsSkipRollback?: boolean
+  run: (skipRollback: boolean) => Promise<ChangeResult>
 }
 
-/** One row in the network list. An extra network on two bands is a single row. */
+/** One item in the network grid. An extra network on two bands is a single card. */
 interface NetworkItem {
   id: string
   kind: WifiSsidInfo['role']
@@ -274,7 +379,43 @@ interface NetworkItem {
   clientCount: number
 }
 
-type Editor = { type: 'network'; item: NetworkItem | null } | { type: 'radio'; radio: WifiRadioInfo }
+interface RadioDraft {
+  mode: WifiMode
+  channel: number | 'auto'
+  bandwidth: WifiChannelWidth
+  txPowerPreset: WifiTxPowerPreset
+}
+
+function radioModeOptions(radio: WifiRadioInfo) {
+  return (
+    radio.modeOptions ??
+    radio.supportedModes.map((name) => ({
+      name,
+      strict: false,
+      maxWidthMhz: name === 'b/g' ? 20 : name === 'a/n/ac/ax' || name === 'a/n/ac' ? 80 : 40,
+    }))
+  )
+}
+
+function effectiveRadioWidth(radio: WifiRadioInfo, draft: RadioDraft): WifiChannelWidth {
+  const options = radioModeOptions(radio)
+  const option = options.find((o) => o.name === draft.mode)
+  const selected = radio.allowedChannels.find((c) => c.channel === draft.channel)
+  const modeLimit = option?.maxWidthMhz ?? 80
+  const maxWidth = Math.min(modeLimit, selected?.maxWidthMhz ?? modeLimit)
+  const widths = (radio.supportedBandwidths ?? ['auto', '20']).filter((w) => w === 'auto' || Number(w) <= maxWidth)
+  return widths.includes(draft.bandwidth) ? draft.bandwidth : 'auto'
+}
+
+function isRadioDraftChanged(radio: WifiRadioInfo, draft: RadioDraft): boolean {
+  const width = effectiveRadioWidth(radio, draft)
+  return (
+    draft.mode !== radio.mode ||
+    draft.channel !== radio.channel ||
+    width !== radio.bandwidth ||
+    draft.txPowerPreset !== radio.txPowerPreset
+  )
+}
 
 function groupNetworks(data: WifiOverviewResponse): NetworkItem[] {
   const out: NetworkItem[] = []
@@ -311,17 +452,62 @@ function shareTarget(s: WifiSsidInfo): WifiQrTarget {
   }
 }
 
-function restartNotes(data: WifiOverviewResponse, lanPortsChange = false): string[] {
+function restartNotes(data: WifiOverviewResponse, lanPortsChange = false, skipRollback = false): string[] {
   const notes = [
     lanPortsChange
       ? 'All Wi-Fi devices disconnect for 10 to 20 seconds. Wired devices and the internet may also drop for a moment while the router updates its LAN ports.'
       : 'All Wi-Fi devices disconnect for 10 to 20 seconds. Wired devices and the internet connection stay up.',
   ]
   if (data.adminConnection?.type === 'wifi') {
-    notes.push('You are on Wi-Fi now. Reconnect afterwards and keep the change here, or it is undone automatically.')
+    notes.push(
+      skipRollback
+        ? 'You are on Wi-Fi now and rollback is skipped. Reconnect afterwards — changes will NOT revert automatically.'
+        : 'You are on Wi-Fi now. Reconnect afterwards and keep the change here, or it is undone automatically.'
+    )
   }
   return notes
 }
+
+const SkipRollbackOption: React.FC<{
+  checked: boolean
+  onChange: (next: boolean) => void
+  onWifi?: boolean
+  disabled?: boolean
+}> = ({ checked, onChange, onWifi, disabled }) => (
+  <label
+    className={`flex cursor-pointer items-start gap-3 rounded-2xl border px-3.5 py-3 transition-colors ${
+      checked
+        ? 'border-amber-400/50 bg-amber-500/10'
+        : 'border-slate-200/80 bg-white/50 hover:border-slate-300/90 dark:border-white/10 dark:bg-white/[0.03] dark:hover:border-white/20'
+    } ${disabled ? 'pointer-events-none opacity-50' : ''}`}
+  >
+    <input
+      type="checkbox"
+      className="mt-0.5 h-4 w-4 shrink-0 accent-amber-600"
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+    <span className="min-w-0">
+      <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
+        Apply immediately (skip 90s rollback)
+      </span>
+      <span
+        className={`mt-0.5 block text-[11px] leading-relaxed ${
+          checked
+            ? 'text-amber-800 dark:text-amber-200'
+            : 'text-slate-500 dark:text-slate-400'
+        }`}
+      >
+        {checked
+          ? onWifi
+            ? 'Warning: you are connected via Wi-Fi. Changes apply permanently without confirmation — a wrong password or mode can lock you out.'
+            : 'Rollback disabled: changes will be committed immediately without the 90-second confirmation window.'
+          : 'Off by default (safe mode): Wi-Fi changes roll back automatically after 90s unless you click Keep change.'}
+      </span>
+    </span>
+  </label>
+)
 
 /** Turns a network on or off without touching its other settings */
 function toggleNetwork(settings: DashboardSettings, data: WifiOverviewResponse, item: NetworkItem): Review {
@@ -332,10 +518,11 @@ function toggleNetwork(settings: DashboardSettings, data: WifiOverviewResponse, 
     return {
       title: on ? `Turn on ${guest.ssid}?` : `Turn off ${guest.ssid}?`,
       action: on ? 'Turn on' : 'Turn off',
+      supportsSkipRollback: on,
       notes: on
         ? ['Guests get internet only.', 'If Wi-Fi has to restart, all Wi-Fi devices disconnect for 10 to 20 seconds.']
         : ['Guests are disconnected. Your other networks are not affected.'],
-      run: () =>
+      run: (skipRollback) =>
         setGuestWifi(settings, {
           enabled: on,
           ssid: guest.ssid,
@@ -344,6 +531,7 @@ function toggleNetwork(settings: DashboardSettings, data: WifiOverviewResponse, 
           isolate: true,
           durationHours: guest.durationHours,
           bandwidthCapKbps: guest.bandwidthCapKbps ?? 0,
+          skipRollback: skipRollback || undefined,
         }),
     }
   }
@@ -352,8 +540,9 @@ function toggleNetwork(settings: DashboardSettings, data: WifiOverviewResponse, 
   return {
     title: on ? `Turn on ${main.ssid}?` : `Turn off ${main.ssid}?`,
     action: on ? 'Turn on' : 'Turn off',
+    supportsSkipRollback: true,
     notes,
-    run: () =>
+    run: (skipRollback) =>
       item.kind === 'extra' && item.slot !== undefined
         ? saveWifiNetwork(settings, {
             slot: item.slot,
@@ -364,13 +553,16 @@ function toggleNetwork(settings: DashboardSettings, data: WifiOverviewResponse, 
             vlanId: main.vlanId ?? 0,
             bands: item.bands,
             enabled: on,
+            skipRollback: skipRollback || undefined,
           })
         : saveWifiSsid(settings, {
             sectionId: main.sectionId,
             ssid: main.ssid,
             encryption: main.encryption,
             hidden: main.hidden,
+            isolate: Boolean(main.isolate),
             enabled: on,
+            skipRollback: skipRollback || undefined,
           }),
   }
 }
@@ -378,11 +570,12 @@ function toggleNetwork(settings: DashboardSettings, data: WifiOverviewResponse, 
 const Dialog: React.FC<{
   title: string
   subtitle?: string
+  maxWidthClass?: string
   busy?: boolean
   onClose: () => void
   footer: React.ReactNode
   children: React.ReactNode
-}> = ({ title, subtitle, busy, onClose, footer, children }) => {
+}> = ({ title, subtitle, maxWidthClass = 'max-w-lg', busy, onClose, footer, children }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) onClose()
@@ -391,12 +584,18 @@ const Dialog: React.FC<{
     return () => window.removeEventListener('keydown', onKey)
   }, [busy, onClose])
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 backdrop-blur-sm sm:items-center sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 backdrop-blur-sm sm:items-center sm:p-4"
+      onClick={() => {
+        if (!busy) onClose()
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="glass-panel-strong flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl shadow-2xl sm:rounded-3xl"
+        onClick={(e) => e.stopPropagation()}
+        className={`glass-panel-strong flex max-h-[92dvh] w-full ${maxWidthClass} flex-col rounded-t-3xl shadow-2xl sm:rounded-3xl`}
       >
         <header className="flex items-start justify-between gap-3 px-5 pb-3 pt-5 sm:px-6">
           <div className="min-w-0">
@@ -447,6 +646,7 @@ interface EditorProps {
   onDelete: (item: NetworkItem) => void
 }
 
+/** Unified Add / Edit Wi-Fi & Radio configuration modal */
 const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
   data,
   item,
@@ -459,49 +659,139 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
   const main = item?.main
   const kind = item?.kind ?? 'extra'
   const guest = data.guest
+
   const [creds, setCreds] = useState<Credentials>({
     ssid: main?.ssid ?? '',
-    encryption: !main || (kind === 'guest' && main.encryption === 'psk-mixed') ? 'psk2' : main.encryption,
+    encryption: main ? main.encryption : 'psk2',
     key: '',
     hidden: main?.hidden ?? false,
   })
   const [bands, setBands] = useState<WifiBand[]>(item?.bands ?? ['2.4G', '5G'])
-  const [isolate, setIsolate] = useState(main?.isolate ?? false)
+  const [isolate, setIsolate] = useState(kind === 'guest' ? true : Boolean(main?.isolate))
   const [vlan, setVlan] = useState(main?.vlanId ? String(main.vlanId) : '')
   const [hours, setHours] = useState(guest.durationHours)
   const [cap, setCap] = useState(guest.bandwidthCapKbps ?? 0)
+  const [radioDrafts, setRadioDrafts] = useState<Record<string, RadioDraft>>(() => {
+    const init: Record<string, RadioDraft> = {}
+    for (const r of data.radios) {
+      init[r.id] = {
+        mode: r.mode,
+        channel: r.channel,
+        bandwidth: r.bandwidth,
+        txPowerPreset: r.txPowerPreset,
+      }
+    }
+    return init
+  })
+  const [activeRadioBand, setActiveRadioBand] = useState<WifiBand>(item?.bands[0] ?? '2.4G')
+  const [skipRollback, setSkipRollback] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // Radios applicable to the bands selected for this network
+  const activeRadios = data.radios.filter((r) => bands.includes(r.band))
+  const selectedRadio =
+    activeRadios.find((r) => r.band === activeRadioBand) ?? activeRadios[0] ?? data.radios[0] ?? null
+
+  useEffect(() => {
+    if (activeRadios.length > 0 && !activeRadios.some((r) => r.band === activeRadioBand)) {
+      setActiveRadioBand(activeRadios[0].band)
+    }
+  }, [activeRadios, activeRadioBand])
+
   const hasPassword = main?.hasPassword ?? false
   const vlanRange = data.extraNetworks?.vlan
-  const vlanId = vlan === '' ? 0 : Number(vlan)
+  const canEditBands = kind === 'extra'
+  const canEditVlan = kind === 'extra' && Boolean(vlanRange)
+  const canEditIsolate = kind !== 'guest'
+
+  const vlanId = canEditVlan ? (vlan === '' ? 0 : Number(vlan)) : (main?.vlanId ?? 0)
   const vlanError =
-    vlanRange && vlanId !== 0 && (!Number.isInteger(vlanId) || vlanId < vlanRange.min || vlanId > vlanRange.max)
+    canEditVlan &&
+    vlanRange &&
+    vlanId !== 0 &&
+    (!Number.isInteger(vlanId) || vlanId < vlanRange.min || vlanId > vlanRange.max)
       ? `Use a number from ${vlanRange.min} to ${vlanRange.max}. The router uses 1 to 4 itself.`
       : null
-  const vlanChanged = vlanId !== (main?.vlanId ?? 0)
+  const vlanChanged = canEditVlan && vlanId !== (main?.vlanId ?? 0)
+
   const invalid =
     ssidError(creds.ssid) !== null ||
-    (creds.encryption !== 'none' && passwordError(creds.key, !hasPassword) !== null) ||
-    (kind === 'extra' && (bands.length === 0 || vlanError !== null))
+    (creds.encryption !== 'none' && passwordError(creds.key, !hasPassword, creds.encryption) !== null) ||
+    bands.length === 0 ||
+    vlanError !== null
+
   const credsChanged =
     !main ||
     creds.ssid !== main.ssid ||
     creds.encryption !== main.encryption ||
     creds.key !== '' ||
     creds.hidden !== main.hidden
-  const changed =
+
+  const networkChanged =
     credsChanged ||
-    (kind === 'extra' && (isolate !== Boolean(main?.isolate) || vlanChanged || [...bands].sort().join() !== [...(item?.bands ?? [])].sort().join())) ||
+    (canEditIsolate && isolate !== Boolean(main?.isolate)) ||
+    (kind === 'extra' &&
+      (vlanChanged || [...bands].sort().join() !== [...(item?.bands ?? [])].sort().join())) ||
     (kind === 'guest' && (hours !== guest.durationHours || cap !== (guest.bandwidthCapKbps ?? 0)))
 
+  const changedRadios: {
+    radio: WifiRadioInfo
+    draft: RadioDraft
+    payload: SaveWifiRadioPayload
+    radioCoreChanged: boolean
+    usesDfs: boolean
+    strictChanged: boolean
+    cacSeconds?: number
+  }[] = []
+
+  for (const r of activeRadios) {
+    const draft = radioDrafts[r.id]
+    if (!draft || !isRadioDraftChanged(r, draft)) continue
+    const width = effectiveRadioWidth(r, draft)
+    const opts = radioModeOptions(r)
+    const opt = opts.find((o) => o.name === draft.mode)
+    const chObj = r.allowedChannels.find((c) => c.channel === draft.channel)
+    changedRadios.push({
+      radio: r,
+      draft,
+      payload: {
+        radioId: r.id,
+        mode: draft.mode,
+        channel: draft.channel,
+        bandwidth: width,
+        txPowerPreset: draft.txPowerPreset,
+      },
+      radioCoreChanged: draft.mode !== r.mode || draft.channel !== r.channel || width !== r.bandwidth,
+      usesDfs: Boolean(chObj?.dfs) && r.channel !== draft.channel,
+      strictChanged: draft.mode !== r.mode && Boolean(opt?.strict),
+      cacSeconds: chObj?.cacSeconds,
+    })
+  }
+
+  const anyChanged = networkChanged || changedRadios.length > 0
   const live = !main || main.enabled
+  const anyRadioCoreChanged = changedRadios.some((c) => c.radioCoreChanged)
+  const willNeedConfirm =
+    (networkChanged && live && (kind !== 'guest' || credsChanged)) || changedRadios.length > 0
+
   const notes: string[] = []
-  if (changed && live && (kind !== 'guest' || credsChanged)) {
-    notes.push(...restartNotes(data, kind === 'extra' && vlanChanged))
+  if ((networkChanged && live && (kind !== 'guest' || credsChanged)) || anyRadioCoreChanged) {
+    notes.push(...restartNotes(data, kind === 'extra' && vlanChanged, skipRollback))
     if (main && (creds.ssid !== main.ssid || creds.key || creds.encryption !== main.encryption)) {
       notes.push('Devices on this network have to join again, including cameras and smart home devices.')
+    }
+  }
+  for (const cr of changedRadios) {
+    if (cr.strictChanged) {
+      notes.push(
+        `On ${bandLabel(cr.radio.band)}, devices without ${modeLabel(cr.draft.mode).replace(' only', '')} support can no longer connect. Check cameras and smart home devices first.`
+      )
+    }
+    if (cr.usesDfs) {
+      notes.push(
+        `Channel ${cr.draft.channel} on ${bandLabel(cr.radio.band)} is shared with radar. 5 GHz stays off for about ${cr.cacSeconds ?? 60} seconds while the router checks it.`
+      )
     }
   }
   if (kind === 'extra' && vlanChanged && vlanId !== 0) {
@@ -516,37 +806,114 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
     setError(null)
     const key = creds.encryption !== 'none' && creds.key ? creds.key : undefined
     const shared = { ssid: creds.ssid, encryption: creds.encryption, key, hidden: creds.hidden }
-    const res: ChangeResult =
-      kind === 'guest'
-        ? await setGuestWifi(settings, {
-            ...shared,
-            enabled: guest.enabled,
-            isolate: true,
-            durationHours: hours,
-            bandwidthCapKbps: cap,
-          })
-        : kind === 'extra'
-          ? await saveWifiNetwork(settings, { ...shared, slot: item?.slot, isolate, vlanId, bands, enabled: live })
-          : await saveWifiSsid(settings, { ...shared, sectionId: item?.id ?? '', enabled: live })
+    const radioPayloads = changedRadios.length > 0 ? changedRadios.map((c) => c.payload) : undefined
+
+    let res: ChangeResult
+    const skip = skipRollback || undefined
+    // When only a single radio changed (and network fields are untouched), use saveWifiRadio directly
+    if (!networkChanged && changedRadios.length === 1) {
+      res = await saveWifiRadio(settings, { ...changedRadios[0].payload, skipRollback: skip })
+    } else if (kind === 'guest') {
+      res = await setGuestWifi(settings, {
+        ...shared,
+        enabled: guest.enabled,
+        isolate: true,
+        durationHours: hours,
+        bandwidthCapKbps: cap,
+        radios: radioPayloads,
+        skipRollback: skip,
+      })
+    } else if (kind === 'extra') {
+      res = await saveWifiNetwork(settings, {
+        ...shared,
+        slot: item?.slot,
+        isolate,
+        vlanId,
+        bands,
+        enabled: live,
+        radios: radioPayloads,
+        skipRollback: skip,
+      })
+    } else {
+      const primaryRadioChange = changedRadios.find((c) => c.radio.id === main?.radioId)
+      res = await saveWifiSsid(settings, {
+        ...shared,
+        sectionId: item?.id ?? '',
+        isolate,
+        enabled: live,
+        txPowerPreset:
+          primaryRadioChange && !primaryRadioChange.radioCoreChanged
+            ? primaryRadioChange.payload.txPowerPreset
+            : undefined,
+        radios: radioPayloads,
+        skipRollback: skip,
+      })
+    }
     setBusy(false)
     if (res.ok) onSaved(res)
     else setError(res.error || 'The change was not saved.')
   }
 
+  const updateRadioDraft = (radioId: string, patch: Partial<RadioDraft>) => {
+    setRadioDrafts((prev) => ({
+      ...prev,
+      [radioId]: { ...prev[radioId], ...patch },
+    }))
+  }
+
+  // Compute affected SSIDs for the currently selected radio tab
+  const selectedRadioAffected = selectedRadio
+    ? [
+        ...new Set([
+          ...data.ssids
+            .filter((s) => s.radioId === selectedRadio.id)
+            .map((s) => (item && s.sectionId === item.main.sectionId && creds.ssid.trim() ? creds.ssid.trim() : s.ssid)),
+          ...(!item && creds.ssid.trim() && bands.includes(selectedRadio.band) ? [creds.ssid.trim()] : []),
+        ]),
+      ].filter(Boolean)
+    : []
+
+  const selectedDraft = selectedRadio ? radioDrafts[selectedRadio.id] : null
+  const selectedOptions = selectedRadio ? radioModeOptions(selectedRadio) : []
+  const selectedModeOption = selectedDraft ? selectedOptions.find((o) => o.name === selectedDraft.mode) : undefined
+  const selectedChannelObj =
+    selectedRadio && selectedDraft
+      ? selectedRadio.allowedChannels.find((c) => c.channel === selectedDraft.channel)
+      : undefined
+  const selectedModeLimit = selectedModeOption?.maxWidthMhz ?? 80
+  const selectedMaxWidth = Math.min(selectedModeLimit, selectedChannelObj?.maxWidthMhz ?? selectedModeLimit)
+  const selectedWidths = selectedRadio
+    ? (selectedRadio.supportedBandwidths ?? ['auto', '20']).filter(
+        (w) => w === 'auto' || Number(w) <= selectedMaxWidth
+      )
+    : ['auto', '20']
+  const selectedEffectiveWidth: WifiChannelWidth =
+    selectedDraft && selectedWidths.includes(selectedDraft.bandwidth) ? selectedDraft.bandwidth : 'auto'
+
+  const renderModes = (strict: boolean) =>
+    selectedOptions
+      .filter((o) => o.strict === strict)
+      .map((o) => (
+        <option key={o.name} value={o.name}>
+          {modeLabel(o.name)}
+        </option>
+      ))
+
   return (
     <Dialog
-      title={item ? item.main.ssid || 'Edit network' : 'Add network'}
+      title={item ? `Edit ${item.main.ssid || 'network'}` : 'Add network'}
       subtitle={
         kind === 'guest'
           ? 'Guest network on 2.4 GHz, separated from your LAN'
           : kind === 'primary'
-            ? `Main network on ${bandLabel(item?.bands[0] ?? '2.4G')}`
+            ? `Main network on ${bandLabel(item?.bands[0] ?? '2.4G')} · includes shared radio settings`
             : item
               ? item.main.vlanId
                 ? `Extra network on VLAN ${item.main.vlanId}${item.main.subnet ? `, router address ${item.main.subnet}` : ''}`
-                : 'Extra network on your LAN'
-              : 'Without a VLAN ID, its devices can reach your LAN'
+                : 'Extra network on your LAN · includes shared radio settings'
+              : 'Configure SSID, VLAN, isolation and shared radio settings'
       }
+      maxWidthClass="max-w-xl"
       busy={busy}
       onClose={onClose}
       footer={
@@ -560,357 +927,467 @@ const NetworkEditor: React.FC<EditorProps & { item: NetworkItem | null }> = ({
           <button type="button" className={SECONDARY} disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className={PRIMARY} disabled={busy || invalid || !changed} onClick={() => void save()}>
+          <button type="button" className={PRIMARY} disabled={busy || invalid || !anyChanged} onClick={() => void save()}>
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
             {item ? 'Save changes' : 'Create network'}
           </button>
         </>
       }
     >
-      <CredentialFields
-        value={creds}
-        onChange={setCreds}
-        current={main && kind !== 'guest' ? main.encryption : 'psk2'}
-        hasPassword={hasPassword}
-        onReveal={() => (main ? onReveal(main.sectionId) : Promise.resolve(null))}
-      />
-      {kind === 'extra' && (
-        <>
-          <fieldset>
-            <legend className="mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300">Bands</legend>
-            <div className="grid grid-cols-2 gap-2">
-              {(['2.4G', '5G'] as const).map((band) => {
-                const on = bands.includes(band)
-                return (
-                  <label
-                    key={band}
-                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm font-medium ${
-                      on
-                        ? 'border-sky-500 bg-sky-500/10 text-sky-800 dark:text-sky-200'
-                        : 'border-slate-200/90 text-slate-600 dark:border-white/10 dark:text-slate-300'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 accent-sky-600"
-                      checked={on}
-                      onChange={() => setBands(on ? bands.filter((b) => b !== band) : [...bands, band])}
-                    />
-                    {bandLabel(band)}
-                  </label>
-                )
-              })}
-            </div>
-            {bands.length === 0 && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">Choose at least one band.</p>}
-          </fieldset>
-          {vlanRange && (
-            <Field
-              label="VLAN ID (optional)"
-              error={vlanError}
-              hint={
-                vlanId === 0
-                  ? 'Leave empty to use your main LAN.'
-                  : 'Gets its own subnet with internet access. Sent tagged on all LAN ports for managed switches and access points.'
-              }
-            >
-              <input
-                className={FIELD}
-                inputMode="numeric"
-                maxLength={4}
-                autoComplete="off"
-                placeholder="Main LAN"
-                aria-label="VLAN ID"
-                value={vlan}
-                onChange={(e) => setVlan(e.target.value.replace(/\D/g, ''))}
-              />
-            </Field>
+      {/* Section 1: Network & Security */}
+      <div className="space-y-4">
+        <CredentialFields
+          value={creds}
+          onChange={setCreds}
+          current={main ? main.encryption : 'psk2'}
+          hasPassword={hasPassword}
+          onReveal={() => (main ? onReveal(main.sectionId) : Promise.resolve(null))}
+        />
+
+        {/* Bands — synchronized across Add and Edit */}
+        <fieldset>
+          <legend className="mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300">Bands</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(['2.4G', '5G'] as const).map((band) => {
+              const on = bands.includes(band)
+              return (
+                <label
+                  key={band}
+                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors ${
+                    canEditBands ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+                  } ${
+                    on
+                      ? 'border-sky-500 bg-sky-500/10 text-sky-800 dark:text-sky-200'
+                      : 'border-slate-200/90 text-slate-600 dark:border-white/10 dark:text-slate-300'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-sky-600"
+                    checked={on}
+                    disabled={!canEditBands}
+                    onChange={() => {
+                      if (!canEditBands) return
+                      setBands(on ? bands.filter((b) => b !== band) : [...bands, band])
+                    }}
+                  />
+                  {bandLabel(band)}
+                </label>
+              )
+            })}
+          </div>
+          {bands.length === 0 && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">Choose at least one band.</p>}
+          {!canEditBands && (
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {kind === 'guest'
+                ? 'Guest Wi-Fi runs on the dedicated 2.4 GHz radio slot.'
+                : `This main network is permanently bound to the ${bandLabel(bands[0] ?? '2.4G')} radio.`}
+            </p>
           )}
-          <Toggle label="Keep its Wi-Fi devices from seeing each other" checked={isolate} onChange={setIsolate} />
-        </>
-      )}
-      {kind === 'guest' && (
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Turn off after">
-            <select className={SELECT} style={SELECT_ARROW} value={hours} onChange={(e) => setHours(Number(e.target.value))}>
-              {DURATIONS.map((d) => (
-                <option key={d.hours} value={d.hours}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Speed limit (all guests)">
-            <select className={SELECT} style={SELECT_ARROW} value={cap} onChange={(e) => setCap(Number(e.target.value))}>
-              {!SPEED_CAPS.some((c) => c.kbps === cap) && <option value={cap}>{cap} Kbps</option>}
-              {SPEED_CAPS.map((c) => (
-                <option key={c.kbps} value={c.kbps}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-      )}
-      <Impact notes={notes} />
-      <FormError text={error} />
-    </Dialog>
-  )
-}
+        </fieldset>
 
-const MODE_LABELS: Record<string, string> = {
-  'b/g/n/ax': 'B/G/N/AX (all devices)',
-  'b/g/n': 'B/G/N',
-  'b/g': 'B/G',
-  'n/ax': 'N + AX only',
-  g: 'G only',
-  b: 'B only',
-  n: 'N only',
-  'a/n/ac/ax': 'A/N/AC/AX (all devices)',
-  'a/n/ac': 'A/N/AC',
-  'a/n': 'A/N',
-  'ac/ax': 'AC + AX only',
-  ac: 'AC only',
-}
-
-function modeLabel(mode: string): string {
-  return MODE_LABELS[mode] ?? mode
-}
-
-const RadioEditor: React.FC<EditorProps & { radio: WifiRadioInfo }> = ({ data, radio, settings, onClose, onSaved }) => {
-  const [mode, setMode] = useState(radio.mode)
-  const [channel, setChannel] = useState<number | 'auto'>(radio.channel)
-  const [width, setWidth] = useState<WifiChannelWidth>(radio.bandwidth)
-  const [tx, setTx] = useState<WifiTxPowerPreset>(radio.txPowerPreset)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const options =
-    radio.modeOptions ??
-    radio.supportedModes.map((name) => ({ name, strict: false, maxWidthMhz: name === 'b/g' ? 20 : name === 'a/n/ac/ax' || name === 'a/n/ac' ? 80 : 40 }))
-  const option = options.find((o) => o.name === mode)
-  const selected = radio.allowedChannels.find((c) => c.channel === channel)
-  const modeLimit = option?.maxWidthMhz ?? 80
-  const maxWidth = Math.min(modeLimit, selected?.maxWidthMhz ?? modeLimit)
-  const widths = (radio.supportedBandwidths ?? ['auto', '20']).filter((w) => w === 'auto' || Number(w) <= maxWidth)
-  const effectiveWidth = widths.includes(width) ? width : 'auto'
-  const affected = [...new Set(data.ssids.filter((s) => s.radioId === radio.id && s.enabled).map((s) => s.ssid))]
-  const usesDfs = Boolean(selected?.dfs) && radio.channel !== channel
-  const radioChanged = mode !== radio.mode || channel !== radio.channel || effectiveWidth !== radio.bandwidth
-  const txChanged = tx !== radio.txPowerPreset
-
-  const notes: string[] = []
-  if (radioChanged) {
-    notes.push(...restartNotes(data))
-    if (mode !== radio.mode && option?.strict) {
-      notes.push(`Devices without ${modeLabel(mode).replace(' only', '')} support can no longer connect. Check cameras and smart home devices first.`)
-    }
-    if (usesDfs) {
-      notes.push(`Channel ${channel} is shared with radar. 5 GHz stays off for about ${selected?.cacSeconds ?? 60} seconds while the router checks it.`)
-    }
-  }
-
-  const save = async () => {
-    setBusy(true)
-    setError(null)
-    const res = await saveWifiRadio(settings, {
-      radioId: radio.id,
-      mode,
-      channel,
-      bandwidth: effectiveWidth,
-      txPowerPreset: tx,
-    })
-    setBusy(false)
-    if (res.ok) onSaved(res)
-    else setError(res.error || 'The change was not saved.')
-  }
-
-  const renderModes = (strict: boolean) =>
-    options
-      .filter((o) => o.strict === strict)
-      .map((o) => (
-        <option key={o.name} value={o.name}>
-          {modeLabel(o.name)}
-        </option>
-      ))
-
-  return (
-    <Dialog
-      title={`${bandLabel(radio.band)} radio`}
-      subtitle={affected.length > 0 ? `Applies to ${affected.join(', ')}` : undefined}
-      busy={busy}
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className={SECONDARY} disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className={PRIMARY} disabled={busy || (!radioChanged && !txChanged)} onClick={() => void save()}>
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-            Save changes
-          </button>
-        </>
-      }
-    >
-      <div>
-        <span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">Signal strength</span>
-        <div
-          className="grid grid-cols-3 gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]"
-          role="radiogroup"
-          aria-label="Signal strength"
+        {/* VLAN ID — synchronized across Add and Edit */}
+        <Field
+          label="VLAN ID (optional)"
+          error={vlanError}
+          hint={
+            kind === 'primary'
+              ? 'Main networks always stay on your primary LAN (br-lan).'
+              : kind === 'guest'
+                ? 'Guest Wi-Fi automatically uses its own isolated subnet (br-guest).'
+                : !vlanRange
+                  ? 'VLAN tagging is not available in the current router work mode.'
+                  : vlanId === 0
+                    ? 'Leave empty to use your main LAN.'
+                    : 'Gets its own subnet with internet access. Sent tagged on all LAN ports for managed switches and access points.'
+          }
         >
-          {TX_OPTIONS.map((o) => (
-            <button
-              key={o.id}
-              type="button"
-              role="radio"
-              aria-checked={tx === o.id}
-              onClick={() => setTx(o.id)}
-              className={`rounded-lg px-2 py-1.5 text-xs font-semibold ${
-                tx === o.id ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white' : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              {o.label}
-            </button>
-          ))}
-        </div>
-        <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{TX_OPTIONS.find((o) => o.id === tx)?.hint}</span>
+          <input
+            className={FIELD}
+            inputMode="numeric"
+            maxLength={4}
+            autoComplete="off"
+            disabled={!canEditVlan}
+            placeholder={kind === 'guest' ? 'Isolated Guest (br-guest)' : 'Main LAN'}
+            aria-label="VLAN ID"
+            value={canEditVlan ? vlan : ''}
+            onChange={(e) => setVlan(e.target.value.replace(/\D/g, ''))}
+          />
+        </Field>
+
+        {/* Client isolation — synchronized across Add and Edit */}
+        <Toggle
+          label="Keep its Wi-Fi devices from seeing each other"
+          hint={kind === 'guest' ? 'Always enforced on Guest Wi-Fi for security.' : undefined}
+          checked={isolate}
+          disabled={!canEditIsolate}
+          onChange={setIsolate}
+        />
+
+        {/* Guest-specific timer & speed cap */}
+        {kind === 'guest' && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Turn off after">
+              <select className={SELECT} style={SELECT_ARROW} value={hours} onChange={(e) => setHours(Number(e.target.value))}>
+                {DURATIONS.map((d) => (
+                  <option key={d.hours} value={d.hours}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Speed limit (all guests)">
+              <select className={SELECT} style={SELECT_ARROW} value={cap} onChange={(e) => setCap(Number(e.target.value))}>
+                {!SPEED_CAPS.some((c) => c.kbps === cap) && <option value={cap}>{cap} Kbps</option>}
+                {SPEED_CAPS.map((c) => (
+                  <option key={c.kbps} value={c.kbps}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        )}
       </div>
-      <Field
-        label="Wi-Fi mode"
-        hint={option?.strict || !radio.modeOptions ? undefined : `AX only is not offered: the router driver has no way to refuse ${radio.band === '5G' ? 'AC' : 'N'} devices.`}
-      >
-        <select className={SELECT} style={SELECT_ARROW} value={mode} onChange={(e) => setMode(e.target.value)}>
-          {!option && <option value={mode}>{modeLabel(mode)}</option>}
-          <optgroup label="Mixed">{renderModes(false)}</optgroup>
-          {options.some((o) => o.strict) && <optgroup label="Refuse older devices">{renderModes(true)}</optgroup>}
-        </select>
-      </Field>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Channel">
-          <select
-            className={SELECT}
-            style={SELECT_ARROW}
-            value={String(channel)}
-            onChange={(e) => setChannel(e.target.value === 'auto' ? 'auto' : Number(e.target.value))}
-          >
-            <option value="auto">Auto</option>
-            {radio.channel !== 'auto' && !radio.allowedChannels.some((c) => c.channel === radio.channel) && (
-              <option value={radio.channel}>{radio.channel}</option>
+
+      {/* Section 2: Unified Radio Settings */}
+      {selectedRadio && selectedDraft && (
+        <section className="glass-inset space-y-3.5 rounded-2xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                <Radio className="h-4 w-4" />
+              </span>
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                  Radio Settings · {bandLabel(selectedRadio.band)}
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Country {selectedRadio.country ?? 'unknown'} ·{' '}
+                  {selectedRadio.status === 'up' ? `Live Ch ${selectedRadio.activeChannel ?? selectedRadio.channel}` : 'Radio off'}
+                </p>
+              </div>
+            </div>
+
+            {activeRadios.length > 1 && (
+              <div
+                className="inline-flex rounded-xl bg-slate-900/[0.06] p-0.5 dark:bg-white/[0.08]"
+                role="tablist"
+                aria-label="Radio band"
+              >
+                {activeRadios.map((r) => {
+                  const active = r.band === selectedRadio.band
+                  const dirty = radioDrafts[r.id] ? isRadioDraftChanged(r, radioDrafts[r.id]) : false
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setActiveRadioBand(r.band)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {bandLabel(r.band)}
+                      {dirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+                    </button>
+                  )
+                })}
+              </div>
             )}
-            {radio.allowedChannels.map((c) => (
-              <option key={c.channel} value={c.channel}>
-                {c.channel}
-                {c.dfs ? ' (DFS)' : ''}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Channel width">
-          <select className={SELECT} style={SELECT_ARROW} value={effectiveWidth} onChange={(e) => setWidth(e.target.value as WifiChannelWidth)}>
-            {widths.map((w) => (
-              <option key={w} value={w}>
-                {w === 'auto' ? 'Auto' : `${w} MHz`}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </div>
+          </div>
+
+          {/* Explicit notice that radio settings affect ALL SSIDs sharing the same radio band */}
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-900 dark:text-amber-100">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+            <div className="min-w-0 leading-relaxed">
+              <p className="font-semibold">
+                Radio settings apply to all SSIDs sharing the {bandLabel(selectedRadio.band)} band.
+              </p>
+              {selectedRadioAffected.length > 0 && (
+                <p className="mt-0.5 text-[11px] text-amber-800/90 dark:text-amber-200/90">
+                  Affected SSIDs: <span className="font-semibold">{selectedRadioAffected.join(', ')}</span>
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Signal strength */}
+          <div>
+            <span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">Signal strength</span>
+            <div
+              className="grid grid-cols-3 gap-1 rounded-xl bg-slate-900/[0.05] p-1 dark:bg-white/[0.06]"
+              role="radiogroup"
+              aria-label="Signal strength"
+            >
+              {TX_OPTIONS.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedDraft.txPowerPreset === o.id}
+                  onClick={() => updateRadioDraft(selectedRadio.id, { txPowerPreset: o.id })}
+                  className={`rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors ${
+                    selectedDraft.txPowerPreset === o.id
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+              {TX_OPTIONS.find((o) => o.id === selectedDraft.txPowerPreset)?.hint}
+            </span>
+          </div>
+
+          {/* Wi-Fi mode */}
+          <Field
+            label="Wi-Fi mode"
+            hint={
+              selectedModeOption?.strict || !selectedRadio.modeOptions
+                ? undefined
+                : `AX only is not offered: the router driver has no way to refuse ${selectedRadio.band === '5G' ? 'AC' : 'N'} devices.`
+            }
+          >
+            <select
+              className={SELECT}
+              style={SELECT_ARROW}
+              value={selectedDraft.mode}
+              onChange={(e) => updateRadioDraft(selectedRadio.id, { mode: e.target.value })}
+            >
+              {!selectedModeOption && <option value={selectedDraft.mode}>{modeLabel(selectedDraft.mode)}</option>}
+              <optgroup label="Mixed">{renderModes(false)}</optgroup>
+              {selectedOptions.some((o) => o.strict) && <optgroup label="Refuse older devices">{renderModes(true)}</optgroup>}
+            </select>
+          </Field>
+
+          {/* Channel & Channel Width */}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Channel">
+              <select
+                className={SELECT}
+                style={SELECT_ARROW}
+                value={String(selectedDraft.channel)}
+                onChange={(e) =>
+                  updateRadioDraft(selectedRadio.id, {
+                    channel: e.target.value === 'auto' ? 'auto' : Number(e.target.value),
+                  })
+                }
+              >
+                <option value="auto">Auto</option>
+                {selectedRadio.channel !== 'auto' &&
+                  !selectedRadio.allowedChannels.some((c) => c.channel === selectedRadio.channel) && (
+                    <option value={selectedRadio.channel}>{selectedRadio.channel}</option>
+                  )}
+                {selectedRadio.allowedChannels.map((c) => (
+                  <option key={c.channel} value={c.channel}>
+                    {c.channel}
+                    {c.dfs ? ' (DFS)' : ''}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Channel width">
+              <select
+                className={SELECT}
+                style={SELECT_ARROW}
+                value={selectedEffectiveWidth}
+                onChange={(e) =>
+                  updateRadioDraft(selectedRadio.id, { bandwidth: e.target.value as WifiChannelWidth })
+                }
+              >
+                {selectedWidths.map((w) => (
+                  <option key={w} value={w}>
+                    {w === 'auto' ? 'Auto' : `${w} MHz`}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        </section>
+      )}
+
+      {willNeedConfirm && (
+        <SkipRollbackOption
+          checked={skipRollback}
+          onChange={setSkipRollback}
+          onWifi={data.adminConnection?.type === 'wifi'}
+          disabled={busy}
+        />
+      )}
+
       <Impact notes={notes} />
       <FormError text={error} />
     </Dialog>
   )
 }
 
-const NetworkRow: React.FC<{
+const NetworkCard: React.FC<{
   item: NetworkItem
   data: WifiOverviewResponse
+  radiosByBand: Partial<Record<WifiBand, WifiRadioInfo>>
   locked: boolean
   onToggle: () => void
   onEdit: () => void
   onShare: () => void
-}> = ({ item, data, locked, onToggle, onEdit, onShare }) => {
+  onDelete?: () => void
+}> = ({ item, data, radiosByBand, locked, onToggle, onEdit, onShare, onDelete }) => {
   const { main } = item
   const guest = item.kind === 'guest' ? data.guest : null
   const [now, setNow] = useState(() => Date.now() / 1000)
   const expiresAt = guest?.expiresAt
+
   useEffect(() => {
     if (!expiresAt) return
     const timer = setInterval(() => setNow(Date.now() / 1000), 30000)
     return () => clearInterval(timer)
   }, [expiresAt])
-  const minutesLeft = expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / 60)) : null
 
-  const details = [formatWifiEncryptionLabel(main.encryption)]
-  if (main.hidden) details.push('hidden')
-  if (minutesLeft !== null && main.enabled) details.push(`off in ${Math.floor(minutesLeft / 60)}h ${minutesLeft % 60}m`)
+  const minutesLeft = expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / 60)) : null
+  const speedCapLabel = guest ? formatSpeedCap(guest.bandwidthCapKbps) : null
+  const isOpen = main.encryption === 'none'
+
+  const itemRadios = item.bands.map((b) => radiosByBand[b]).filter((r): r is WifiRadioInfo => Boolean(r))
+  const channelSummary =
+    itemRadios.length > 0
+      ? itemRadios.map((r) => `Ch ${r.activeChannel ?? r.channel}`).join(' / ')
+      : '—'
+  const widthSummary =
+    itemRadios.length === 0
+      ? '—'
+      : itemRadios.length === 1
+        ? itemRadios[0].activeBandwidthMhz
+          ? `${itemRadios[0].activeBandwidthMhz} MHz`
+          : itemRadios[0].bandwidth === 'auto'
+            ? 'Auto'
+            : `${itemRadios[0].bandwidth} MHz`
+        : `${itemRadios.map((r) => (r.activeBandwidthMhz ? `${r.activeBandwidthMhz}` : r.bandwidth)).join('/')} MHz`
+  const txSummary =
+    itemRadios.length === 0
+      ? '—'
+      : itemRadios.length === 1
+        ? TX_OPTIONS.find((o) => o.id === itemRadios[0].txPowerPreset)?.label ?? '—'
+        : itemRadios.map((r) => TX_OPTIONS.find((o) => o.id === r.txPowerPreset)?.label ?? '—').join(' / ')
+
+  const iconGradient = !main.enabled
+    ? 'bg-slate-200/80 text-slate-400 dark:bg-white/[0.06] dark:text-slate-500'
+    : item.kind === 'guest'
+      ? 'bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white shadow-md shadow-violet-500/25'
+      : item.kind === 'extra'
+        ? 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-md shadow-teal-500/25'
+        : item.bands[0] === '5G'
+          ? 'bg-gradient-to-br from-indigo-500 to-sky-500 text-white shadow-md shadow-indigo-500/25'
+          : 'bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-md shadow-sky-500/25'
+
+  const networkTitle = guest
+    ? guest.isolationActive
+      ? 'Guest Isolated'
+      : guest.enabled
+        ? 'No isolation'
+        : 'Guest Subnet'
+    : main.vlanId
+      ? `VLAN ${main.vlanId}`
+      : 'Main LAN'
+  const networkSub = guest
+    ? speedCapLabel
+      ? `Cap ${speedCapLabel}`
+      : minutesLeft !== null && main.enabled
+        ? `Off in ${Math.floor(minutesLeft / 60)}h ${minutesLeft % 60}m`
+        : 'Internet only'
+    : main.vlanId
+      ? main.subnet || 'Tagged VLAN'
+      : 'br-lan'
+
+  const roleBadge =
+    item.kind === 'guest'
+      ? { label: 'Guest', cls: 'bg-violet-500/15 text-violet-700 dark:text-violet-300' }
+      : item.kind === 'extra'
+        ? { label: 'Extra', cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300' }
+        : { label: 'Main', cls: 'bg-sky-500/12 text-sky-700 dark:text-sky-300' }
 
   return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5 sm:px-5">
-      <span
-        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-          main.enabled ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-slate-500/10 text-slate-400'
-        }`}
-      >
-        {main.enabled ? <Wifi className="h-5 w-5" /> : <WifiOff className="h-5 w-5" />}
-      </span>
-      <div className="min-w-0 flex-1 basis-40">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h4 className={`truncate text-sm font-semibold ${main.enabled ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-slate-400'}`}>
-            {main.ssid}
-          </h4>
-          {guest && <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 text-xs font-semibold text-violet-700 dark:text-violet-300">Guest</span>}
-          {main.vlanId && (
-            <span
-              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-semibold ${
-                main.enabled && !main.vlanActive
-                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                  : 'bg-teal-500/15 text-teal-800 dark:text-teal-200'
-              }`}
-            >
-              VLAN {main.vlanId}
-              {main.enabled && !main.vlanActive ? ' not active' : ''}
+    <article
+      className={`glass-panel glass-panel-hover flex flex-col justify-between rounded-3xl p-4 sm:p-5 ${
+        !main.enabled ? 'opacity-80' : ''
+      }`}
+    >
+      <div>
+        {/* Card Header: Icon + SSID + Badges + Power Toggle */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${iconGradient}`}>
+              {main.enabled ? <Wifi className="h-5 w-5" /> : <WifiOff className="h-5 w-5" />}
             </span>
-          )}
-          {guest?.enabled && (
-            <span
-              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-semibold ${
-                guest.isolationActive
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-              }`}
-            >
-              {guest.isolationActive ? <ShieldCheck className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
-              {guest.isolationActive ? 'Isolated from LAN' : 'Isolation not active'}
-            </span>
-          )}
-        </div>
-        <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">{details.join(', ')}</p>
-      </div>
-      <div className="flex w-full items-center gap-3 sm:w-auto sm:gap-4">
-        <div className="flex gap-1 sm:w-32">
-          {item.bands.map((b) => (
-            <span
-              key={b}
-              className="rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-xs font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300"
-            >
-              {bandLabel(b)}
-            </span>
-          ))}
-        </div>
-        <span
-          className="flex w-10 items-center gap-1.5 text-sm font-semibold tabular-nums text-slate-700 dark:text-slate-200"
-          title="Connected devices"
-        >
-          <Users className="h-4 w-4 text-slate-400" />
-          {main.enabled ? item.clientCount : 0}
-        </span>
-        <div className="ml-auto flex items-center gap-1">
-          <button type="button" className={ICON} disabled={!main.enabled} aria-label={`Share ${main.ssid} as QR`} title="Share QR" onClick={onShare}>
-            <QrCode className="h-[18px] w-[18px]" />
-          </button>
-          <button type="button" className={ICON} disabled={locked} aria-label={`Edit ${main.ssid}`} title="Edit" onClick={onEdit}>
-            <Pencil className="h-[18px] w-[18px]" />
-          </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    main.enabled ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                  }`}
+                />
+                <h4
+                  className={`truncate text-[15px] font-semibold ${
+                    main.enabled ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                  title={main.ssid}
+                >
+                  {main.ssid}
+                </h4>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <span className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold ${roleBadge.cls}`}>
+                  {roleBadge.label}
+                </span>
+                {item.bands.map((b) => (
+                  <span
+                    key={b}
+                    className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                      b === '5G'
+                        ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                    }`}
+                  >
+                    {bandLabel(b)}
+                  </span>
+                ))}
+                {main.hidden && (
+                  <span className="rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                    Hidden
+                  </span>
+                )}
+                {main.vlanId && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                      main.enabled && !main.vlanActive
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : 'bg-teal-500/15 text-teal-800 dark:text-teal-200'
+                    }`}
+                  >
+                    VLAN {main.vlanId}
+                    {main.enabled && !main.vlanActive ? '!' : ''}
+                  </span>
+                )}
+                {guest?.enabled && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                      guest.isolationActive
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {guest.isolationActive ? <ShieldCheck className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+                    {guest.isolationActive ? 'Isolated' : 'No isolation'}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
           <button
             type="button"
             role="switch"
@@ -918,52 +1395,124 @@ const NetworkRow: React.FC<{
             aria-label={`${main.ssid} on`}
             disabled={locked}
             onClick={onToggle}
-            className={`relative ml-2 h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+            className={`relative mt-1 h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
               main.enabled ? 'bg-sky-600' : 'bg-slate-300 dark:bg-white/20'
             }`}
           >
-            <span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-all ${main.enabled ? 'left-5' : 'left-1'}`} />
+            <span className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-xs transition-all ${main.enabled ? 'left-5' : 'left-1'}`} />
           </button>
         </div>
-      </div>
-    </li>
-  )
-}
 
-const RadioRow: React.FC<{ radio: WifiRadioInfo; locked: boolean; onEdit: () => void }> = ({ radio, locked, onEdit }) => {
-  const facts: [string, string][] = [
-    ['Channel', `${radio.activeChannel ?? radio.channel}${radio.channel === 'auto' ? ' (auto)' : ''}`],
-    ['Width', radio.activeBandwidthMhz ? `${radio.activeBandwidthMhz} MHz` : 'Unknown'],
-    ['Signal', TX_OPTIONS.find((o) => o.id === radio.txPowerPreset)?.label ?? 'Unknown'],
-    ['Mode', modeLabel(radio.mode).replace(' (all devices)', '')],
-  ]
-  return (
-    <li className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3.5 sm:px-5">
-      <div className="w-24 shrink-0">
-        <h4 className="text-sm font-semibold text-slate-900 dark:text-white">{bandLabel(radio.band)}</h4>
-        <p className={`text-xs ${radio.status === 'up' ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'}`}>
-          {radio.status === 'up' ? 'On air' : 'Off'}
-        </p>
-      </div>
-      <dl className="order-last grid w-full grid-cols-2 gap-x-6 gap-y-2 sm:order-none sm:w-auto sm:flex-1 sm:grid-cols-4">
-        {facts.map(([k, v]) => (
-          <div key={k} className="min-w-0">
-            <dt className="text-xs text-slate-500 dark:text-slate-400">{k}</dt>
-            <dd className="text-sm font-semibold tabular-nums text-slate-800 dark:text-slate-100">{v}</dd>
+        {/* Compact 4-column Telemetry Strip tuned for 2-column cards */}
+        <dl className="glass-inset mt-4 grid grid-cols-2 gap-3 rounded-2xl px-3.5 py-3 sm:grid-cols-4">
+          <div className="min-w-0">
+            <dt className="flex items-center gap-1 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+              {isOpen ? <LockOpen className="h-3 w-3 text-amber-500" /> : <Lock className="h-3 w-3 text-slate-400" />}
+              Security
+            </dt>
+            <dd
+              className={`mt-0.5 truncate text-xs font-semibold ${
+                isOpen ? 'text-amber-700 dark:text-amber-300' : 'text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              {isOpen ? 'None (Open)' : formatWifiEncryptionLabel(main.encryption)}
+            </dd>
+            <dd className="truncate text-[10.5px] text-slate-400 dark:text-slate-500">
+              {main.hidden ? 'Hidden SSID' : 'Visible'}
+            </dd>
           </div>
-        ))}
-      </dl>
-      <button
-        type="button"
-        className={`${SECONDARY} ml-auto`}
-        disabled={locked}
-        aria-label={`${bandLabel(radio.band)} radio settings`}
-        onClick={onEdit}
-      >
-        <SlidersHorizontal className="h-4 w-4" />
-        Settings
-      </button>
-    </li>
+
+          <div className="min-w-0">
+            <dt className="flex items-center gap-1 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+              <Users className="h-3 w-3 text-slate-400" />
+              Clients
+            </dt>
+            <dd className="font-mono-tabular mt-0.5 truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+              {main.enabled ? item.clientCount : 0} connected
+            </dd>
+            <dd className="truncate text-[10.5px] text-slate-400 dark:text-slate-500">
+              {main.isolate || guest ? 'Client isolation' : 'Shared Wi-Fi'}
+            </dd>
+          </div>
+
+          <div className="min-w-0">
+            <dt className="flex items-center gap-1 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+              <Radio className="h-3 w-3 text-slate-400" />
+              Radio
+            </dt>
+            <dd className="font-mono-tabular mt-0.5 truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+              {channelSummary}
+            </dd>
+            <dd className="font-mono-tabular truncate text-[10.5px] text-slate-400 dark:text-slate-500">
+              {widthSummary} · {txSummary}
+            </dd>
+          </div>
+
+          <div className="min-w-0">
+            <dt className="flex items-center gap-1 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+              {guest || main.vlanId ? <Network className="h-3 w-3 text-slate-400" /> : <Signal className="h-3 w-3 text-slate-400" />}
+              Network
+            </dt>
+            <dd className="mt-0.5 truncate text-xs font-semibold text-slate-800 dark:text-slate-100" title={networkTitle}>
+              {networkTitle}
+            </dd>
+            <dd className="font-mono-tabular truncate text-[10.5px] text-slate-400 dark:text-slate-500" title={networkSub}>
+              {networkSub}
+            </dd>
+          </div>
+        </dl>
+
+        {/* Guest active timer / speed limit badges when both apply */}
+        {guest && speedCapLabel && minutesLeft !== null && main.enabled && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+            <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/12 px-2 py-0.5 text-amber-800 dark:text-amber-200">
+              <Clock className="h-3 w-3" />
+              Off in {Math.floor(minutesLeft / 60)}h {minutesLeft % 60}m
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-lg bg-sky-500/12 px-2 py-0.5 text-sky-700 dark:text-sky-300">
+              <Gauge className="h-3 w-3" />
+              Cap {speedCapLabel}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Card Footer Actions */}
+      <div className="mt-4 flex items-center gap-2 border-t border-slate-200/70 pt-3.5 dark:border-white/10">
+        <button
+          type="button"
+          className={`${SECONDARY} flex-1 py-2`}
+          disabled={!main.enabled}
+          aria-label={`Share ${main.ssid} as QR`}
+          onClick={onShare}
+        >
+          <QrCode className="h-3.5 w-3.5" />
+          Share QR
+        </button>
+        <button
+          type="button"
+          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-500/12 px-3 py-2 text-xs font-semibold text-sky-700 transition-colors hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-400/15 dark:text-sky-300 dark:hover:bg-sky-400/25"
+          disabled={locked}
+          aria-label={`Edit ${main.ssid}`}
+          onClick={onEdit}
+        >
+          <Pencil className="h-3.5 w-3.5" />
+          Edit
+        </button>
+        {onDelete && (
+          <button
+            type="button"
+            className="inline-flex shrink-0 items-center justify-center rounded-xl border border-rose-200/80 bg-rose-500/[0.06] px-2.5 py-2 text-rose-600 transition-colors hover:border-rose-300 hover:bg-rose-500/15 disabled:cursor-not-allowed disabled:opacity-40 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-400 dark:hover:bg-rose-500/20"
+            disabled={locked}
+            aria-label={`Delete ${main.ssid}`}
+            title={`Delete ${main.ssid}`}
+            onClick={onDelete}
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+    </article>
   )
 }
 
@@ -973,7 +1522,8 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
   const [error, setError] = useState<string | null>(null)
   const [offline, setOffline] = useState(false)
   const [review, setReview] = useState<Review | null>(null)
-  const [editor, setEditor] = useState<Editor | null>(null)
+  const [reviewSkipRollback, setReviewSkipRollback] = useState(false)
+  const [editorItem, setEditorItem] = useState<NetworkItem | null | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const [share, setShare] = useState<WifiQrTarget | null>(null)
@@ -1033,15 +1583,24 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
     [settings]
   )
   const closeShare = useCallback(() => setShare(null), [])
-  const closeEditor = useCallback(() => setEditor(null), [])
-  const closeReview = useCallback(() => setReview(null), [])
+  const closeEditor = useCallback(() => setEditorItem(undefined), [])
+  const closeReview = useCallback(() => {
+    setReview(null)
+    setReviewSkipRollback(false)
+  }, [])
+
+  const openReview = (next: Review) => {
+    setReviewSkipRollback(false)
+    setReview(next)
+  }
 
   const runReview = async () => {
     if (!review) return
     setBusy(true)
-    const res = await review.run()
+    const res = await review.run(reviewSkipRollback)
     setBusy(false)
     setReview(null)
+    setReviewSkipRollback(false)
     setNotice(
       res.ok
         ? res.requiresConfirm
@@ -1053,7 +1612,7 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
   }
 
   const onSaved = (res: ChangeResult) => {
-    setEditor(null)
+    setEditorItem(undefined)
     setNotice(res.requiresConfirm ? null : { ok: true, text: 'Saved.' })
     void load()
   }
@@ -1061,16 +1620,17 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
   const askDelete = (item: NetworkItem) => {
     const { slot } = item
     if (!data || slot === undefined) return
-    setEditor(null)
-    setReview({
+    setEditorItem(undefined)
+    openReview({
       title: `Delete ${item.main.ssid}?`,
       action: 'Delete network',
       danger: true,
+      supportsSkipRollback: item.main.enabled,
       notes: [
         `Devices that use ${item.main.ssid} can no longer connect.`,
         ...(item.main.enabled ? restartNotes(data) : []),
       ],
-      run: () => deleteWifiNetwork(settings, slot),
+      run: (skipRollback) => deleteWifiNetwork(settings, slot, skipRollback),
     })
   }
 
@@ -1122,6 +1682,11 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
   const locked = isPending || busy
   const networks = groupNetworks(data)
   const extra = data.extraNetworks
+  const activeNetworkCount = networks.filter((n) => n.main.enabled).length
+  const totalClients = networks.reduce((sum, n) => sum + (n.main.enabled ? n.clientCount : 0), 0)
+  const radiosByBand: Partial<Record<WifiBand, WifiRadioInfo>> = {}
+  for (const r of data.radios) radiosByBand[r.band] = r
+
   const editorProps = { data, settings, onClose: closeEditor, onSaved, onReveal: revealForForm, onDelete: askDelete }
 
   return (
@@ -1173,6 +1738,7 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
           {notice.text}
         </p>
       )}
+
       {(data.warnings ?? []).map((w) => (
         <p key={w} className="flex items-start gap-2 rounded-2xl bg-amber-500/12 px-4 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-200">
           <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
@@ -1180,60 +1746,98 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
         </p>
       ))}
 
-      <section className="glass-panel overflow-hidden rounded-3xl">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 px-4 py-4 dark:border-white/10 sm:px-5">
+      {/* Overview Header + Live Radio Telemetry Bar */}
+      <section className="glass-panel rounded-3xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white">Networks</h3>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">Wireless Networks</h3>
+              <span className="font-mono-tabular rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                {activeNetworkCount}/{networks.length} active
+              </span>
+              <span className="font-mono-tabular inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                <Users className="h-3 w-3" />
+                {totalClients} clients
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/[0.05] px-2.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/[0.08] dark:text-slate-300">
+                <Globe className="h-3 w-3 text-slate-400" />
+                {data.radios[0]?.country ?? '—'} · Steering{' '}
+                {data.radios.some((r) => r.bandSteeringEnabled) ? 'On' : 'Off'}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               {extra
                 ? extra.free > 0
-                  ? `You can add ${extra.free} more`
-                  : `All ${extra.max} extra networks are in use`
-                : 'Adding networks needs a newer dashboard backend on the router'}
+                  ? `${extra.free} of ${extra.max} extra network slots available · Click Edit on any card to configure SSID and radio settings together.`
+                  : `All ${extra.max} extra network slots are in use · Click Edit on any card to configure SSID and radio settings together.`
+                : 'Adding extra networks needs a newer dashboard backend on the router.'}
             </p>
           </div>
           <button
             type="button"
             className={PRIMARY}
             disabled={locked || !extra || extra.free === 0}
-            onClick={() => setEditor({ type: 'network', item: null })}
+            onClick={() => setEditorItem(null)}
           >
             <Plus className="h-4 w-4" />
             Add network
           </button>
-        </header>
-        <ul className="divide-y divide-slate-200/70 dark:divide-white/10">
-          {networks.map((item) => (
-            <NetworkRow
-              key={item.id}
-              item={item}
-              data={data}
-              locked={locked}
-              onToggle={() => setReview(toggleNetwork(settings, data, item))}
-              onEdit={() => setEditor({ type: 'network', item })}
-              onShare={() => setShare(shareTarget(item.main))}
-            />
-          ))}
-        </ul>
+        </div>
+
+        {/* Compact Radio Status Strip (read-only glance; editing lives inside the unified Wi-Fi form) */}
+        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {data.radios.map((radio) => {
+            const txLabel = TX_OPTIONS.find((o) => o.id === radio.txPowerPreset)?.label ?? 'Unknown'
+            const ssidsOnBand = data.ssids.filter((s) => s.radioId === radio.id && s.enabled).length
+            return (
+              <div
+                key={radio.id}
+                className="glass-inset flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-2xl px-3.5 py-2.5"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      radio.status === 'up' ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                    }`}
+                  />
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">{bandLabel(radio.band)} Radio</span>
+                  <span className="rounded-md bg-slate-900/[0.05] px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-500 dark:bg-white/10 dark:text-slate-300">
+                    {ssidsOnBand} active
+                  </span>
+                </div>
+                <div className="font-mono-tabular flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span>
+                    Ch <strong className="text-slate-900 dark:text-white">{radio.activeChannel ?? radio.channel}</strong>
+                    {radio.channel === 'auto' ? ' (auto)' : ''}
+                  </span>
+                  <span>{radio.activeBandwidthMhz ? `${radio.activeBandwidthMhz} MHz` : radio.bandwidth}</span>
+                  <span>{txLabel}</span>
+                  <span className="text-slate-500 dark:text-slate-400">{modeLabel(radio.mode).replace(' (all devices)', '')}</span>
+                </div>
+              </div>
+            )
+          })}
+        </div>
       </section>
 
-      <section className="glass-panel overflow-hidden rounded-3xl">
-        <header className="border-b border-slate-200/70 px-4 py-4 dark:border-white/10 sm:px-5">
-          <h3 className="text-base font-semibold text-slate-900 dark:text-white">Radios</h3>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Shared by every network on the band. Country {data.radios[0]?.country ?? 'unknown'}, band steering{' '}
-            {data.radios.some((r) => r.bandSteeringEnabled) ? 'on' : 'off'}.
-          </p>
-        </header>
-        <ul className="divide-y divide-slate-200/70 dark:divide-white/10">
-          {data.radios.map((radio) => (
-            <RadioRow key={radio.id} radio={radio} locked={locked} onEdit={() => setEditor({ type: 'radio', radio })} />
-          ))}
-        </ul>
-      </section>
+      {/* 2-Column Responsive SSID Card Grid */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        {networks.map((item) => (
+          <NetworkCard
+            key={item.id}
+            item={item}
+            data={data}
+            radiosByBand={radiosByBand}
+            locked={locked}
+            onToggle={() => openReview(toggleNetwork(settings, data, item))}
+            onEdit={() => setEditorItem(item)}
+            onShare={() => setShare(shareTarget(item.main))}
+            onDelete={item.kind === 'extra' ? () => askDelete(item) : undefined}
+          />
+        ))}
+      </div>
 
-      {editor?.type === 'network' && !isPending && <NetworkEditor {...editorProps} item={editor.item} />}
-      {editor?.type === 'radio' && !isPending && <RadioEditor {...editorProps} radio={editor.radio} />}
+      {editorItem !== undefined && !isPending && <NetworkEditor {...editorProps} item={editorItem} />}
 
       {review && (
         <Dialog
@@ -1262,6 +1866,14 @@ export const WifiGuestView: React.FC<{ settings: DashboardSettings }> = ({ setti
               <li key={n}>{n}</li>
             ))}
           </ul>
+          {review.supportsSkipRollback && (
+            <SkipRollbackOption
+              checked={reviewSkipRollback}
+              onChange={setReviewSkipRollback}
+              onWifi={data.adminConnection?.type === 'wifi'}
+              disabled={busy}
+            />
+          )}
         </Dialog>
       )}
 

@@ -704,7 +704,11 @@ local function plan_credentials(cur, plan, iface, p)
 		set_opt(cur, plan, iface.uci, "encryption", WRITE_ENCRYPTION[enc][1])
 		set_opt(cur, plan, iface.uci, "sae", WRITE_ENCRYPTION[enc][2])
 	end
-	if key and enc ~= "none" then set_opt(cur, plan, iface.uci, "key", key) end
+	if enc == "none" then
+		if (iface.data.key or "") ~= "" then set_opt(cur, plan, iface.uci, "key", nil) end
+	elseif key then
+		set_opt(cur, plan, iface.uci, "key", key)
+	end
 	if type(p.hidden) == "boolean" and p.hidden ~= (iface.data.hidden == "1") then
 		set_opt(cur, plan, iface.uci, "hidden", p.hidden and "1" or "0")
 	end
@@ -732,6 +736,10 @@ local function plan_ssid(cur, plan, ifaces, p)
 	end
 	local err = plan_credentials(cur, plan, iface, p) or plan_tx(cur, plan, iface.radio, p.txPowerPreset)
 	if err then return err end
+	if type(p.isolate) == "boolean" and p.isolate ~= (iface.data.isolate == "1") then
+		set_opt(cur, plan, iface.uci, "isolate", p.isolate and "1" or "0")
+		plan.reload = true
+	end
 	if type(p.enabled) == "boolean" and p.enabled ~= iface_enabled(iface) then
 		set_opt(cur, plan, iface.uci, "disabled", p.enabled and "0" or "1")
 		if p.enabled and iface.data.sw_disabled == "1" then set_opt(cur, plan, iface.uci, "sw_disabled", "0") end
@@ -1408,6 +1416,28 @@ local function commit_plan(cur, plan)
 		return { ok = true, requiresConfirm = false }
 	end
 
+	local net_reload = plan.guest ~= nil and plan.guest.enabled and not file_exists(F.NET .. GUEST_IF .. "/flags")
+	if plan.skipRollback then
+		if plan.guestNetworkCreated then
+			cur:commit("network")
+			cur:commit("dhcp")
+		end
+		if not cur:commit("wireless") then
+			return fail("Could not save the Wi-Fi configuration.", 500)
+		end
+		save_meta(meta)
+		sync_cron(meta)
+		sh("sync")
+		log_msg("applying " .. table.concat(plan.summary, ", ") .. " (immediate, rollback skipped)")
+		spawn(string.format(
+			"apply_now %s %s %s",
+			plan.reload and "reload" or "tx",
+			net_reload and "1" or "0",
+			plan.guest ~= nil and "1" or "0"
+		))
+		return { ok = true, requiresConfirm = false, appliedImmediately = true }
+	end
+
 	local token = random_token()
 	local before = read_file(F.WIRELESS)
 	if not token or not before or before == "" or not write_private(F.SNAPSHOT, before) then
@@ -1422,7 +1452,7 @@ local function commit_plan(cur, plan)
 		isDfs = plan.cac > 0,
 		cac = plan.cac,
 		reload = plan.reload,
-		networkReload = plan.guest ~= nil and plan.guest.enabled and not file_exists(F.NET .. GUEST_IF .. "/flags"),
+		networkReload = net_reload,
 		guest = plan.guest ~= nil,
 		summary = table.concat(plan.summary, ", "),
 		previousMeta = previous,
@@ -1564,6 +1594,29 @@ local function cmd_reapply(kind)
 			apply_tx_live()
 		end
 		apply_guest_runtime(read_meta())
+		return { ok = true }
+	end)
+end
+
+-- Applies a committed change immediately without arming the 90-second confirmation rollback
+local function cmd_apply_now(kind, net_reload, is_guest)
+	sh("sleep 2")
+	with_lock(function()
+		if is_guest == "1" then apply_guard() end
+		if kind == "reload" then sync_vlans(false) end
+		if net_reload == "1" then
+			sh("ubus call network reload")
+			sh("sleep 3")
+		end
+		if kind == "reload" then reload_radios() else apply_tx_live() end
+		if net_reload == "1" then sh("/etc/init.d/dnsmasq restart") end
+		if kind == "reload" and has_unused_vlans() then sync_vlans(true) end
+		local ok_guest = apply_guest_runtime(read_meta())
+		if is_guest == "1" and kind == "reload" and ok_guest then
+			local m = read_meta()
+			m.guest.appliedConfig = true
+			save_meta(m)
+		end
 		return { ok = true }
 	end)
 end
@@ -1761,6 +1814,18 @@ local function strip_null(t)
 	return t
 end
 
+local function plan_attached_radios(cur, plan, ifaces, p)
+	local list = type(p.radios) == "table" and p.radios or (type(p.radio) == "table" and { p.radio } or nil)
+	if not list then return nil end
+	for _, r in ipairs(list) do
+		if type(r) == "table" then
+			local err = plan_radio(cur, plan, ifaces, r)
+			if err then return err end
+		end
+	end
+	return nil
+end
+
 local cmd = arg[1] or ""
 local COMMANDS = {
 	get = cmd_get,
@@ -1769,20 +1834,35 @@ local COMMANDS = {
 	import = cmd_import,
 	confirm = cmd_confirm,
 	save_ssid = function(p)
-		return change(function(cur, plan, ifaces) return plan_ssid(cur, plan, ifaces, p) end)
+		return change(function(cur, plan, ifaces)
+			plan.skipRollback = p.skipRollback == true
+			return plan_ssid(cur, plan, ifaces, p) or plan_attached_radios(cur, plan, ifaces, p)
+		end)
 	end,
 	save_radio = function(p)
-		return change(function(cur, plan, ifaces) return plan_radio(cur, plan, ifaces, p) end)
+		return change(function(cur, plan, ifaces)
+			plan.skipRollback = p.skipRollback == true
+			return plan_radio(cur, plan, ifaces, p)
+		end)
 	end,
 	save_network = function(p)
 		p.restore = nil
-		return change(function(cur, plan, ifaces) return plan_network(cur, plan, ifaces, p) end)
+		return change(function(cur, plan, ifaces)
+			plan.skipRollback = p.skipRollback == true
+			return plan_network(cur, plan, ifaces, p) or plan_attached_radios(cur, plan, ifaces, p)
+		end)
 	end,
 	delete_network = function(p)
-		return change(function(cur, plan, ifaces) return plan_delete_network(cur, plan, ifaces, p) end)
+		return change(function(cur, plan, ifaces)
+			plan.skipRollback = p.skipRollback == true
+			return plan_delete_network(cur, plan, ifaces, p)
+		end)
 	end,
 	set_guest = function(p)
-		return change(function(cur, plan, ifaces) return plan_guest(cur, plan, ifaces, p) end)
+		return change(function(cur, plan, ifaces)
+			plan.skipRollback = p.skipRollback == true
+			return plan_guest(cur, plan, ifaces, p) or plan_attached_radios(cur, plan, ifaces, p)
+		end)
 	end,
 	tick = cmd_tick,
 	reconcile = cmd_reconcile,
@@ -1800,6 +1880,8 @@ if cmd == "worker" then
 	cmd_worker(arg[2] or "")
 elseif cmd == "reapply" then
 	cmd_reapply(arg[2])
+elseif cmd == "apply_now" then
+	cmd_apply_now(arg[2], arg[3], arg[4])
 elseif COMMANDS[cmd] then
 	local payload = {}
 	if arg[2] then

@@ -2175,8 +2175,16 @@ export function saveWifiNetwork(settings: DashboardSettings, payload: SaveWifiNe
   return postWifiChange(settings, 'save_wifi_network', payload)
 }
 
-export function deleteWifiNetwork(settings: DashboardSettings, slot: number) {
-  return postWifiChange(settings, 'delete_wifi_network', { slot })
+export function deleteWifiNetwork(
+  settings: DashboardSettings,
+  slot: number,
+  skipRollback?: boolean
+) {
+  return postWifiChange(
+    settings,
+    'delete_wifi_network',
+    skipRollback ? { slot, skipRollback: true } : { slot }
+  )
 }
 
 export async function saveWifiRadio(

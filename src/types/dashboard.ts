@@ -636,8 +636,11 @@ export interface SaveWifiSsidPayload {
   key?: string
   keepPassword?: boolean
   hidden: boolean
+  isolate?: boolean
   enabled: boolean
   txPowerPreset?: WifiTxPowerPreset
+  radios?: SaveWifiRadioPayload[]
+  skipRollback?: boolean
   force?: boolean
 }
 
@@ -653,6 +656,8 @@ export interface SaveWifiNetworkPayload {
   vlanId: number
   bands: WifiBand[]
   enabled: boolean
+  radios?: SaveWifiRadioPayload[]
+  skipRollback?: boolean
 }
 
 export interface SaveWifiRadioPayload {
@@ -661,6 +666,7 @@ export interface SaveWifiRadioPayload {
   channel: number | 'auto'
   bandwidth: WifiChannelWidth
   txPowerPreset?: WifiTxPowerPreset
+  skipRollback?: boolean
   force?: boolean
 }
 
@@ -674,6 +680,8 @@ export interface SetGuestWifiPayload {
   isolate: boolean
   durationHours: number
   bandwidthCapKbps?: number
+  radios?: SaveWifiRadioPayload[]
+  skipRollback?: boolean
 }
 
 export interface TrafficQuotaConfig {
