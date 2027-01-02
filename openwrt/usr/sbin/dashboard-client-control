@@ -522,6 +522,14 @@ local function setup_iptables_limiter(limited_list)
 	return "none", 0
 end
 
+-- An active guest speed cap needs the same offload pause as per-client limits
+local function guest_cap_active()
+	local meta = read_json("/etc/dashboard/wifi.json")
+	local cap = type(meta) == "table" and type(meta.guest) == "table" and tonumber(meta.guest.bandwidthCapKbps) or 0
+	return cap > 0 and file_exists("/sys/class/net/br-guest/brif/ath01/port_no")
+		and (tonumber(trim(read_file("/sys/class/net/ath01/flags") or "")) or 0) % 2 == 1
+end
+
 local function parse_hhmm_min(s)
 	if type(s) ~= "string" then return nil end
 	local h, m = s:match("^(%d%d?):(%d%d)$")
@@ -719,11 +727,11 @@ local function apply_policies()
 		end
 	end
 
-	-- 3. Pause Qualcomm ECM/SFE fast-path offload when limits, manual blocks, or active parental schedules apply
+	-- 3. Pause Qualcomm ECM/SFE fast-path offload when limits, manual blocks, active parental schedules or a guest speed cap apply
 	local flush_ips = {}
 	for _, ip in ipairs(limited_ips) do flush_ips[#flush_ips + 1] = ip end
 	for _, ip in ipairs(parental_ips) do flush_ips[#flush_ips + 1] = ip end
-	local fastpath_mode = manage_fastpath_offload((#limited_list > 0 or #blocked_list > 0 or #parental_blocked_list > 0), flush_ips)
+	local fastpath_mode = manage_fastpath_offload((#limited_list > 0 or #blocked_list > 0 or #parental_blocked_list > 0 or guest_cap_active()), flush_ips)
 
 	local status = {
 		shaperEngine = engine,

@@ -220,7 +220,14 @@ local function discover_wifi_interfaces()
 
 	for _, iface in pairs(ifaces) do
 		local ifname = iface.ifname
-		if ifname and ifname:match("^[%w_%-]+$") and iface.disabled ~= "1" then
+		-- Stock qcawificfg80211 sections carry no ifname; the driver derives it from the radio and option idx
+		local radio, idx = (iface.device or ""):match("^wifi(%d)$"), tonumber(iface.idx)
+		if not ifname and radio and idx and iface.mode == "ap" then
+			ifname = "ath" .. radio .. (idx > 1 and tostring(idx - 1) or "")
+		end
+		-- A VAP that is switched off on purpose (such as an expired guest network) must stay off on wake-up
+		local switched_off = iface.switch_by_ifconfig == "1" and iface.sw_disabled == "1"
+		if ifname and ifname:match("^[%w_%-]+$") and iface.disabled ~= "1" and not switched_off then
 			local net = string.lower(tostring(iface.network or ""))
 			local ssid = string.lower(tostring(iface.ssid or ""))
 			local is_guest = (net:find("guest") ~= nil) or (ssid:find("guest") ~= nil)
@@ -256,20 +263,38 @@ local function apply_wifi(turn_on, bands_csv)
 	local buckets, dev_buckets = discover_wifi_interfaces()
 	local touched = {}
 	local action_word = turn_on and "up" or "down"
+	local guest_guard_failed = false
+
+	-- Fail-closed: verify guest isolation rules BEFORE bringing guest interface up
+	if turn_on and selected["guest"] and read_file("/usr/sbin/dashboard-wifi-manager") then
+		local guard_out = run_cmd("lua /usr/sbin/dashboard-wifi-manager guard </dev/null 2>/dev/null")
+		local ok_dec, guard_res = pcall(cjson.decode, guard_out)
+		if not (ok_dec and type(guard_res) == "table" and guard_res.ok == true) then
+			guest_guard_failed = true
+			for _, ifname in ipairs(buckets["guest"] or {}) do
+				os.execute("ifconfig " .. shell_quote(ifname) .. " down >/dev/null 2>&1")
+			end
+			log_msg("Guest Wi-Fi kept off during schedule wake-up: isolation guard failed")
+		end
+	end
 
 	for band in pairs(selected) do
-		for _, ifname in ipairs(buckets[band] or {}) do
-			os.execute("ifconfig " .. shell_quote(ifname) .. " " .. action_word .. " >/dev/null 2>&1")
-			touched[#touched + 1] = ifname
+		if not (turn_on and band == "guest" and guest_guard_failed) then
+			for _, ifname in ipairs(buckets[band] or {}) do
+				os.execute("ifconfig " .. shell_quote(ifname) .. " " .. action_word .. " >/dev/null 2>&1")
+				touched[#touched + 1] = ifname
+			end
 		end
 	end
 
 	-- Fallback to OpenWrt wifi down/up <radio> if no per-VAP ifnames were found
 	if #touched == 0 then
 		for band in pairs(selected) do
-			for _, dev in ipairs(dev_buckets[band] or {}) do
-				os.execute("wifi " .. action_word .. " " .. shell_quote(dev) .. " >/dev/null 2>&1")
-				touched[#touched + 1] = dev
+			if not (turn_on and band == "guest" and guest_guard_failed) then
+				for _, dev in ipairs(dev_buckets[band] or {}) do
+					os.execute("wifi " .. action_word .. " " .. shell_quote(dev) .. " >/dev/null 2>&1")
+					touched[#touched + 1] = dev
+				end
 			end
 		end
 	end
@@ -540,6 +565,13 @@ if _G.__DASH_SCHEDULE_TEST_EXPORT then
 	}
 end
 
+-- Undo unconfirmed Wi-Fi changes and restore the guest timer before the night schedule is evaluated
+local function reconcile_wifi_manager()
+	if read_file("/usr/sbin/dashboard-wifi-manager") then
+		os.execute("lua /usr/sbin/dashboard-wifi-manager reconcile </dev/null >/dev/null 2>&1")
+	end
+end
+
 local cmd = arg[1] or ""
 if cmd == "reboot" then
 	local up = read_uptime_sec()
@@ -563,6 +595,7 @@ elseif cmd == "wifi_off" then
 elseif cmd == "wifi_on" then
 	apply_wifi(true, arg[2])
 elseif cmd == "reconcile" then
+	reconcile_wifi_manager()
 	reconcile_boot()
 elseif cmd == "parental_reconcile" then
 	reconcile_parental(arg[2] == "--force")

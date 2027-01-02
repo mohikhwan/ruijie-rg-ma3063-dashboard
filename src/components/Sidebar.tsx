@@ -16,6 +16,7 @@ import {
   Terminal,
   User,
   Users,
+  Wifi,
   X,
 } from 'lucide-react'
 import type { DashboardUpdateInfo, NavSection } from '../types/dashboard'
@@ -103,6 +104,7 @@ const NAV_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'network', label: 'Network', icon: Network },
+  { id: 'wifi', label: 'Wi-Fi & Guest', icon: Wifi },
   { id: 'clients', label: 'Clients', icon: Users, badgeKey: 'clients' },
   { id: 'servers', label: 'Mini Servers', icon: Server, badgeKey: 'servers' },
   { id: 'cameras', label: 'IP Cameras', icon: Camera, badgeKey: 'cameras' },

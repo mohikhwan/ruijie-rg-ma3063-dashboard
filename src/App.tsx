@@ -76,6 +76,9 @@ const CamerasView = lazy(() =>
 const NetworkView = lazy(() =>
   import('./components/NetworkView').then((m) => ({ default: m.NetworkView }))
 )
+const WifiGuestView = lazy(() =>
+  import('./components/WifiGuestView').then((m) => ({ default: m.WifiGuestView }))
+)
 const ParentalControlsPanel = lazy(() =>
   import('./components/ParentalControlsPanel').then((m) => ({ default: m.ParentalControlsPanel }))
 )
@@ -209,6 +212,11 @@ export const App: React.FC = () => {
   const serverMutationVersionRef = useRef(0)
   const cameraMutationVersionRef = useRef(0)
   const [updateInfo, setUpdateInfo] = useState<DashboardUpdateInfo | null>(null)
+  const [wifiRestoreNotice, setWifiRestoreNotice] = useState<{
+    requiresConfirm: boolean
+    warnings: string[]
+    error?: string
+  } | null>(null)
 
   const refreshParental = useCallback(async () => {
     const next = await fetchParentalConfig(settingsRef.current)
@@ -654,8 +662,8 @@ export const App: React.FC = () => {
     showToast(res.message)
   }
 
-  const handleExportBackup = async () => {
-    const data = await exportDashboardBackup(settingsRef.current)
+  const handleExportBackup = async (includeWifiPasswords: boolean) => {
+    const data = await exportDashboardBackup(settingsRef.current, includeWifiPasswords)
     if (!data) {
       showToast('Failed to export backup from router.')
       return
@@ -686,6 +694,28 @@ export const App: React.FC = () => {
     }
     await pollNow(true)
     const count = res.restored?.length ?? 0
+    const wifiWarnings = res.wifi?.warnings ?? []
+    if (res.wifi && !res.wifi.ok) {
+      setWifiRestoreNotice({
+        requiresConfirm: false,
+        warnings: wifiWarnings,
+        error: res.wifi.error || 'Wi-Fi settings were rejected.',
+      })
+      showToast(`Backup restored, except Wi-Fi: ${res.wifi.error || 'settings were rejected.'}`)
+      return
+    }
+    if (res.wifi?.requiresConfirm || wifiWarnings.length > 0) {
+      setWifiRestoreNotice({
+        requiresConfirm: Boolean(res.wifi?.requiresConfirm),
+        warnings: wifiWarnings,
+      })
+    } else {
+      setWifiRestoreNotice(null)
+    }
+    if (res.wifi?.requiresConfirm) {
+      showToast('Backup restored. Confirm the Wi-Fi change within 90 seconds under Wi-Fi & Guest.')
+      return
+    }
     showToast(
       count > 0
         ? `Backup restored (${count} router config sections + dashboard settings).`
@@ -1068,6 +1098,56 @@ export const App: React.FC = () => {
             onOpenNotificationsTab={handleOpenNotificationsTab}
           />
 
+          {wifiRestoreNotice &&
+            (wifiRestoreNotice.warnings.length > 0 ||
+              Boolean(wifiRestoreNotice.error) ||
+              (wifiRestoreNotice.requiresConfirm && section !== 'wifi')) && (
+              <div
+                role="status"
+                className="mb-4 rounded-2xl border border-amber-400/50 bg-amber-500/12 px-4 py-3 text-xs text-amber-950 shadow-sm dark:text-amber-100"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {wifiRestoreNotice.requiresConfirm && section !== 'wifi' && (
+                      <p className="font-semibold">
+                        Wi-Fi backup restore needs confirmation within 90 seconds, or it will automatically roll back.
+                      </p>
+                    )}
+                    {wifiRestoreNotice.error && (
+                      <p className="font-semibold text-rose-800 dark:text-rose-200">
+                        Backup restored, except Wi-Fi: {wifiRestoreNotice.error}
+                      </p>
+                    )}
+                    {wifiRestoreNotice.warnings.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-4 text-amber-900 dark:text-amber-200">
+                        {wifiRestoreNotice.warnings.map((w) => (
+                          <li key={w}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {wifiRestoreNotice.requiresConfirm && section !== 'wifi' && (
+                      <button
+                        type="button"
+                        onClick={() => setSection('wifi')}
+                        className="rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-500"
+                      >
+                        Open Wi-Fi &amp; Guest
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setWifiRestoreNotice(null)}
+                      className="rounded-xl border border-amber-500/30 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-500/15 dark:text-amber-100"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
           {section === 'overview' && (
             <OverviewView
               snapshot={snapshot}
@@ -1150,6 +1230,19 @@ export const App: React.FC = () => {
                 onReorderCameras={(orderedIds) => void handleReorderCameras(orderedIds)}
                 onPingCamera={(cam) => pingIpAddress(settings, cam.ip)}
                 searchQuery={searchQuery}
+              />
+            )}
+
+            {section === 'wifi' && (
+              <WifiGuestView
+                settings={settings}
+                onPendingConfirmChange={(isPending) => {
+                  if (!isPending) {
+                    setWifiRestoreNotice((prev) =>
+                      prev ? (prev.warnings.length > 0 || prev.error ? { ...prev, requiresConfirm: false } : null) : null
+                    )
+                  }
+                }}
               />
             )}
 

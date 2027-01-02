@@ -226,6 +226,16 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <h4>📶 Wi-Fi Manager &amp; QR Sharing</h4>
+      Edit 2.4G/5G <strong>SSID, password, security and visibility</strong>, signal strength (<code>Low</code>/<code>Medium</code>/<code>High</code>), radio mode, channel (DFS-aware) and width on the <strong>Wi-Fi &amp; Guest</strong> page. Risky changes are <strong>undone automatically</strong> unless confirmed within 90 seconds. Add up to <strong>3 extra networks</strong> on one or both bands, each with an optional <strong>VLAN ID</strong> (own subnet, tagged on the LAN ports), refuse older devices with modes such as <code>AC only</code>, and share any network with an offline QR code.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🧳 Isolated Guest Wi-Fi</h4>
+      Separate 2.4G guest network on its own subnet with <strong>internet-only access</strong>: LAN devices, private subnets and router admin ports are blocked by dedicated <code>iptables</code>/<code>ip6tables</code> chains. Optional auto-off timer and total speed limit.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <h4>🖥️ Mini Servers Fleet &amp; 📷 IP Cameras (CCTV)</h4>
       Monitor LAN Linux/Armbian/OpenWrt servers via a zero-dependency telemetry agent (<code>:9109</code>) and IP Cameras via ICMP + non-blocking <strong>RTSP TCP probe (<code>:554</code>)</strong>, snapshot preview, LAN client picker, and FLIP drag-and-drop reordering.
     </td>
@@ -249,7 +259,7 @@ flowchart LR
   subgraph Router["Ruijie RG-MA3063 (IPQ5018 · OpenWrt 15.05.1)"]
     UHTTPD["uhttpd (:8088)<br/>Serves /www/dashboard (.gz)"]
     API["Lua 5.1 CGI Backend<br/>/www/cgi-bin/dashboard-api"]
-    RUNNERS["Native Lua 5.1 Runners (/usr/sbin)<br/>alert-monitor · client-control · speedtest<br/>schedule-runner · updater"]
+    RUNNERS["Native Lua 5.1 Runners (/usr/sbin)<br/>alert-monitor · client-control · speedtest<br/>schedule-runner · wifi-manager · updater"]
     SYS["OpenWrt ubus · uci · tc / iptables · ECM<br/>/proc · /sys/leds · /etc/dashboard/*.json"]
   end
 
@@ -375,6 +385,8 @@ ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa admin@<RO
 
 > [!TIP]
 > Once installed on `v0.2.0+`, future updates can be installed directly inside **System & Logs → Dashboard Version & OTA Update** in 1 click!
+>
+> Upgrading from `v0.2.0` by OTA: its updater does not know the new Wi-Fi manager file yet. If **Wi-Fi & Guest** reports that the manager is not installed, run the installer below once.
 
 ### Option 2: Build & Deploy from Source (macOS / Linux — Single SSH Session)
 

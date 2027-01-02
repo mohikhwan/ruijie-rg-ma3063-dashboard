@@ -82,6 +82,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Parental Controls & DNS Filter',
     subtitle: 'Per-client bedtime/study WAN schedules & global dnsmasq domain blocking',
   },
+  wifi: {
+    title: 'Wi-Fi & Guest',
+    subtitle: 'Wireless networks, radio settings, guest access, channel analyzer & QR sharing',
+  },
   system: {
     title: 'System Processes & Logs',
     subtitle: 'Router quick controls, backup/restore, storage mounts & live logread',
