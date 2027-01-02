@@ -1286,7 +1286,7 @@ const UPDATE_CHECK_SESSION_KEY = 'ruijie_dashboard_update_check_v1'
 const UPDATE_CHECK_TTL_MS = 60 * 60 * 1000 // 1 hour browser session cache
 
 export const CURRENT_APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0'
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.3.0'
 export const CURRENT_GIT_SHA = typeof __GIT_SHA__ !== 'undefined' ? __GIT_SHA__ : ''
 
 export function normalizeSemver(version?: string): string {

@@ -12,7 +12,7 @@
 [![Hardware](https://img.shields.io/badge/Hardware-Ruijie%20RG--MA3063%20(IPQ5018)-00b894?style=for-the-badge)](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-Chaos%20Calmer%2015.05.1-4f46e5?style=for-the-badge)](https://openwrt.org/)
 [![Stack](https://img.shields.io/badge/Stack-React%2019%20%2B%20Lua%20CGI-6366f1?style=for-the-badge)](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard)
-[![Footprint](https://img.shields.io/badge/Overlay-~760%20KB-10b981?style=for-the-badge)](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard)
+[![Footprint](https://img.shields.io/badge/Overlay-~1.7%20MB-10b981?style=for-the-badge)](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-f59e0b?style=for-the-badge)](https://www.conventionalcommits.org/)
 
 <p align="center">
@@ -21,12 +21,12 @@
 </p>
 
 <p align="center">
-  <a href="#-spotlight-features-in-v020">What's New in v0.2.0</a> •
+  <a href="#-spotlight-features-in-v030">What's New in v0.3.0</a> •
   <a href="#-screenshots">Screenshots</a> •
   <a href="#-key-features">Key Features</a> •
   <a href="#%EF%B8%8F-architecture">Architecture</a> •
   <a href="#-preparation-on-ruijie-rg-ma3063">Preparation</a> •
-  <a href="#-installation">Installation</a> •
+  <a href="#-installation--upgrade">Installation &amp; Upgrade</a> •
   <a href="#-mini-server-telemetry-agent">Telemetry Agent</a>
 </p>
 
@@ -45,45 +45,45 @@
 
 ---
 
-## 🚀 Spotlight Features in `v0.2.0`
+## 🚀 Spotlight Features in `v0.3.0`
 
-> Built natively on stock **OpenWrt 15.05.1 (IPQ5018 / Kernel 4.4.60 / Lua 5.1)** — bringing enterprise-grade router control, multi-stream diagnostics, cron automation, and 1-click GitHub OTA updates with zero extra dependencies.
+> Built natively on stock **OpenWrt 15.05.1 (IPQ5018 / Kernel 4.4.60 / Lua 5.1)** — expanding the dashboard into a complete wireless, RF spectrum, bandwidth accounting, and family-control command center with zero extra router packages.
 
 <table>
   <tr>
     <td width="33%" valign="top" align="center">
-      <h3>🏎️ Native 4-Stream WAN Speedtest</h3>
-      <p><strong>Live 240° SVG Speedometer Gauge &amp; 60fps Counters</strong></p>
+      <h3>📶 Wi-Fi &amp; Guest Manager + VLANs</h3>
+      <p><strong>Extra SSIDs, Local/WAN VLANs &amp; Offline QR</strong></p>
       <p align="left">
-        Measures true ISP speed directly from the router via 4 parallel <code>curl</code>/<code>dd</code> streams with zero RAM buffering, <strong>HTTP Fast</strong> mode (bypassing IPQ5018 TLS CPU caps), live WAN byte-delta telemetry, trend sparkline &amp; history.
+        Manage 2.4G/5G radios &amp; SSIDs in a 2-column glass card grid with 90s auto-rollback safety, Isolated Guest Wi-Fi (timer + speed cap), up to 3 extra SSIDs with <strong>Local Routed VLAN</strong> (<code>eth1.&lt;vid&gt;</code>) or <strong>WAN VLAN Bridge</strong> (<code>eth0.&lt;vid&gt;</code> for upstream MikroTik Hotspot), and offline <strong>QR Sharing</strong> (SVG/PNG).
       </p>
     </td>
     <td width="33%" valign="top" align="center">
-      <h3>🎛️ Per-Client QoS &amp; Access Control</h3>
-      <p><strong>Bandwidth Limit + 1-Click Block (IPQ5018 Hardened)</strong></p>
+      <h3>📡 Channel Analyzer &amp; 1-Click RF</h3>
+      <p><strong>2.4 GHz Overlap &amp; 5 GHz UNII Spectrum</strong></p>
       <p align="left">
-        Dedicated sortable <strong>Network Limit</strong> column, presets (<code>2–50 Mbps</code> / custom), <code>tc</code> HTB + Kernel 4.4 <code>iptables</code> fallback with automatic <strong>Qualcomm ECM/SFE fast-path bypass</strong>, WAN / Full Network block + Wi-Fi kick, and self-lockout protection.
+        Run on-demand dual-band neighbor AP surveys (<code>iwinfo</code>/<code>iwlist</code>/<code>wlanconfig</code> with 15s cooldown lock), visualize interference on custom SVG 2.4G bell-curve and 5G UNII-1/DFS/UNII-3 charts, inspect <code>0–100</code> congestion scores, and optimize one or both bands in 1 click.
       </p>
     </td>
     <td width="33%" valign="top" align="center">
-      <h3>🌙 Router Automation &amp; LED Night Mode</h3>
-      <p><strong>Cron-Native Schedules + Boot Reconciliation</strong></p>
+      <h3>📊 Bandwidth History &amp; ISP FUP Quota</h3>
+      <p><strong>NAND-Safe WAN &amp; Per-Client Usage</strong></p>
       <p align="left">
-        Automate <strong>Scheduled Reboot</strong> (with <code>&lt; 5m</code> anti-bootloop guard), instant/nightly <strong>LED Dimming</strong>, and <strong>Wi-Fi Night Schedule</strong> (<code>2.4G</code>/<code>5G</code>/<code>Guest</code>) with zero background daemon overhead.
+        Stages high-frequency deltas in RAM with 2-hour flash flushes, handles 32-bit wraparounds &amp; PPPoE reconnects, tracks 7d hourly / 90d daily / 36m monthly WAN totals with <strong>ISP FUP Quota</strong> &amp; 24/7 alerts, and ranks <strong>Per-Client Bandwidth Usage</strong> with CSV export.
       </p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top" align="center" colspan="1">
-      <h3>🛡️ DHCP MAC ACL, Static Bindings &amp; Switch Port Control</h3>
+      <h3>👨‍👩‍👧 Parental Controls &amp; DNS Domain Blocking</h3>
       <p align="left">
-        Redesigned 3-tab <strong>Network &amp; Clients</strong> workspace (<em>Clients &amp; DHCP</em>, <em>ISP &amp; WAN Traffic</em>, <em>Interfaces</em>) featuring <strong>Open / Blacklist / Whitelist</strong> DHCP MAC policies, connected-device picker, 1-click static IP binding (auto-trust), physical <strong>RJ45 Port ON/OFF</strong> switches, and custom device aliases, icons &amp; notes.
+        Dedicated <strong>Parental Controls</strong> workspace combining conflict-safe per-client bedtime/study WAN schedules (overnight windows + instant <code>+30m</code>/<code>+1h</code> allow overrides via <code>DASH_CLIENT_PARENTAL_FWD</code>) with global <code>dnsmasq</code> domain blocking, editable/custom category presets, and multi-domain input.
       </p>
     </td>
     <td width="50%" valign="top" align="center" colspan="2">
-      <h3>⬆️ 1-Click GitHub OTA Self-Updater &amp; Full Config Backup</h3>
+      <h3>⚡ Telemetry Ring-Buffer, Bot Templates &amp; Streamlined UX</h3>
       <p align="left">
-        Automatic SemVer release detection with sidebar <strong>Update available</strong> badge, 5-step OTA upgrade directly from <strong>GitHub Releases</strong> (SHA256 &amp; <code>/overlay</code> space verified, preserving all <code>/etc/dashboard/*.json</code> configs), single-SSH atomic deploy scripts, and complete 12-section JSON Backup &amp; Restore.
+        Persistent 30-point RAM real-time telemetry ring-buffer (0% flash wear) with interactive crosshair tooltips on WAN &amp; ISP charts, reorganized 10-item sidebar with custom Ruijie/OpenWrt marks, unified 3-tier <strong>Block Device</strong> modal, and a redesigned <strong>Bot Message Templates</strong> manager (17 templates, <code>1m–60m</code> dynamic cron interval, rich Telegram HTML / Discord Embeds / ntfy).
       </p>
     </td>
   </tr>
@@ -93,18 +93,63 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/v0.2.0/network-speedtest-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/v0.2.0/network-speedtest-light.png" />
-    <img alt="v0.2.0 On-Demand 4-Stream WAN Speedtest & Speedometer Gauge" src="docs/assets/v0.2.0/network-speedtest-dark.png" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/v0.3.0/wifi-manager-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/v0.3.0/wifi-manager-light.png" />
+    <img alt="v0.3.0 Wi-Fi and Guest Manager with Extra VLAN SSIDs" src="docs/assets/v0.3.0/wifi-manager-dark.png" width="100%" />
   </picture>
-  <sub><em>New in v0.2.0 — Native 4-Stream Router WAN Speedtest with 240° SVG Speedometer Gauge, 60fps Counters &amp; Live WAN Traffic.</em></sub>
+  <sub><em>New in v0.3.0 — Wi-Fi &amp; Guest Manager featuring 2-column glass cards, Local Routed VLAN, WAN VLAN Bridge (MikroTik Hotspot), Isolated Guest Wi-Fi &amp; offline QR Sharing.</em></sub>
 </div>
 
 ---
 
 ## 📸 Screenshots
 
-### New in `v0.2.0` — QoS, Speedtest, Port Controls, Automation & OTA
+### New in `v0.3.0` — Wi-Fi & VLAN Manager, RF Analyzer, Bandwidth History & Parental Controls
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Wi-Fi &amp; Guest Manager + VLAN Modes (Light)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/wifi-manager-light.png" alt="v0.3.0 Wi-Fi and Guest Manager with Local Routed and WAN Bridge VLANs Light" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Offline Wi-Fi QR Code Sharing Modal (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/wifi-qr-modal-dark.png" alt="v0.3.0 Offline Wi-Fi QR Code Sharing Modal Dark" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Channel Analyzer — 2.4 GHz Overlap Spectrum (Light)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/wifi-channel-analyzer-24g-light.png" alt="v0.3.0 Channel Analyzer 2.4 GHz Spectrum Overlap Light" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Channel Analyzer — 5 GHz UNII-1 / DFS / UNII-3 (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/wifi-channel-analyzer-5g-dark.png" alt="v0.3.0 Channel Analyzer 5 GHz UNII Utilization Dark" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>WAN Bandwidth History, FUP Quota &amp; Live Traffic (Light)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/network-bandwidth-fup-light.png" alt="v0.3.0 WAN Bandwidth History and ISP FUP Quota Light" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>WAN Bandwidth History &amp; ISP FUP Quota (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/network-bandwidth-fup-dark.png" alt="v0.3.0 WAN Bandwidth History and ISP FUP Quota Dark" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Per-Client Bandwidth Usage Ranking (Light)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/clients-bandwidth-usage-light.png" alt="v0.3.0 Per-Client Bandwidth Usage Ranking Light" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Parental Controls &amp; DNS Domain Blocking (Dark)</strong><br /><br />
+      <img src="docs/assets/v0.3.0/parental-controls-dark.png" alt="v0.3.0 Parental Controls and DNS Domain Blocking Dark" width="100%" />
+    </td>
+  </tr>
+</table>
+
+### Highlights from `v0.2.0` — QoS, 4-Stream Speedtest, Port Controls, Automation & OTA
 
 <table>
   <tr>
@@ -196,8 +241,8 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h4>📡 Router Overview &amp; Hardware Telemetry</h4>
-      Live WAN (<code>pppoe-wan</code>) throughput sparkline, 4-zone IPQ5018 thermal sensors (<code>Z0</code>–<code>Z3</code>), CPU &amp; process breakdown, memory monitor with 1-click <strong>Release RAM</strong>, Conntrack, physical RJ45 switch port mapping, OverlayFS usage, and quick launch links to Ruijie eWeb &amp; Classic LuCI.
+      <h4>📡 Router Overview &amp; Persistent Telemetry Ring-Buffer</h4>
+      Live WAN (<code>pppoe-wan</code>) throughput &amp; ISP latency charts backed by a <strong>30-point RAM ring-buffer</strong> (<code>/tmp/dashboard-telemetry-history.json</code>, 0% flash wear) with interactive hover/touch crosshair tooltips, 4-zone IPQ5018 thermal sensors (<code>Z0</code>–<code>Z3</code>), CPU &amp; memory monitor with 1-click <strong>Release RAM</strong>, Conntrack, RJ45 port mapping, and quick links to Ruijie Web &amp; LuCI Admin.
     </td>
     <td width="50%" valign="top">
       <h4>🔐 OpenWrt Session Authentication</h4>
@@ -206,42 +251,42 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <h4>📶 Wi-Fi &amp; Guest Manager, Extra VLANs &amp; QR Sharing</h4>
+      Manage 2.4G/5G SSIDs, security (<code>None</code> / <code>WPA2-PSK</code> / <code>WPA2/WPA3</code>), live TX power, strict radio modes, and Isolated Guest Wi-Fi (auto-off timer + speed cap) with <strong>90-second automatic rollback</strong> (plus opt-in immediate apply). Add up to <strong>3 extra SSIDs</strong> with <strong>Local Routed VLAN</strong> (<code>switch1</code>/<code>eth1.&lt;vid&gt;</code>) or <strong>WAN VLAN Bridge</strong> (<code>eth0.&lt;vid&gt;</code> L2 passthrough for upstream MikroTik Hotspot), and export offline QR codes (SVG/PNG).
+    </td>
+    <td width="50%" valign="top">
+      <h4>📡 RF Channel Analyzer &amp; 1-Click Optimization</h4>
+      On-demand 2.4 GHz &amp; 5 GHz neighbor AP scanner (<code>iwinfo</code> → <code>iwlist</code> → <code>wlanconfig</code> fallback with 15s cooldown lock), custom SVG 2.4G overlap curves &amp; 5G UNII-1/DFS/UNII-3 congestion tiles, <code>0–100</code> smart scoring, and 1-click single or dual-band channel optimization.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>📊 WAN &amp; Per-Client Bandwidth History + ISP FUP Quota</h4>
+      NAND-friendly collector (<code>dashboard-traffic-collector</code>) staging deltas in RAM with 2-hour flash flushes, 32-bit wraparound &amp; PPPoE reconnect safety, 7d hourly / 90d daily / 36m monthly WAN totals, monthly <strong>ISP FUP Quota</strong> tracker &amp; 24/7 warning alerts, MAC-keyed <strong>Per-Client Bandwidth Usage</strong> ranking (with Qualcomm ECM offload detection), and CSV export.
+    </td>
+    <td width="50%" valign="top">
+      <h4>👨‍👩‍👧 Parental Controls &amp; Customizable DNS Blocking</h4>
+      Dedicated <strong>Parental Controls</strong> page featuring conflict-safe per-client bedtime/study WAN schedules (<code>DASH_CLIENT_PARENTAL_FWD</code>, overnight windows, instant <code>+30m</code>/<code>+1h</code> allow overrides) alongside global <code>dnsmasq</code> domain blocking (<code>/tmp/dnsmasq.d/dashboard-blocklist.conf</code>) with editable built-in categories, custom categories, and multi-domain input.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <h4>🌐 24/7 ISP Health &amp; Multi-Stream WAN Speedtest</h4>
       Multi-target ICMP probe (Cloudflare <code>1.1.1.1</code>, Google <code>8.8.8.8</code>, ISP Gateway) with latency, jitter, packet loss &amp; WAN outage history — paired with a native <strong>4-Stream On-Demand WAN Speedtest</strong> featuring a live 240° <strong>SVG Speedometer Gauge</strong>, 60fps number counters, and <code>HTTP Fast</code> / <code>HTTPS</code> toggle.
     </td>
     <td width="50%" valign="top">
-      <h4>🎛️ Per-Client Bandwidth Limit &amp; Access Control</h4>
-      Enforce per-device Download/Upload caps directly from a dedicated sortable <strong>Network Limit</strong> column using <code>tc</code> HTB + Kernel 4.4 <code>iptables</code> fallback with automatic <strong>IPQ5018 ECM/SFE fast-path bypass</strong>, plus 1-click <strong>Block WAN</strong> or <strong>Full Network + Wi-Fi Deauth</strong> with self-lockout protection and boot/firewall persistence.
+      <h4>🎛️ Per-Client QoS, Unified Blocking &amp; Static DHCP ACL</h4>
+      Dedicated <strong>Clients</strong> workspace (<em>Connected Clients</em> &amp; <em>Client Bandwidth Usage</em>) with per-device Download/Upload caps (<code>tc</code> HTB + Kernel 4.4 <code>iptables</code> fallback + automatic IPQ5018 ECM/SFE bypass), unified 3-tier <strong>Block Device</strong> modal (Internet Only, Full Network, Permanent Ban + DHCP Blacklist), 1-click static IP binding, device aliases/icons, and RJ45 port ON/OFF switches.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🛡️ Static DHCP, MAC Whitelist/Blacklist &amp; Device Aliases</h4>
-      3-tab <strong>Network &amp; Clients</strong> workspace with 1-click <strong>Bind Static IP</strong> (synced to <code>/etc/config/dhcp</code> &amp; auto-trusted), <strong>Open / Blacklist / Whitelist</strong> DHCP MAC access policy with connected-device picker, custom device aliases/icons/notes, sortable columns, and per-port <strong>RJ45 ON/OFF</strong> &amp; interface power controls.
+      <h4>🌙 Automation Schedules, Mini Servers &amp; IP Cameras</h4>
+      Zero-daemon cron automation for <strong>Scheduled Reboot</strong> (<code>&lt; 300s</code> anti-bootloop guard), LED Night Mode &amp; Wi-Fi Night Schedule, plus <strong>Mini Servers</strong> telemetry agent (<code>:9109</code>) and <strong>IP Cameras (CCTV)</strong> ICMP + non-blocking RTSP TCP probe (<code>:554</code>) with FLIP drag-and-drop reordering.
     </td>
     <td width="50%" valign="top">
-      <h4>🌙 Scheduled Reboot, LED &amp; Wi-Fi Night Schedules</h4>
-      Zero-daemon OpenWrt cron automation for <strong>Scheduled Reboot</strong> (<code>&lt; 300s</code> anti-bootloop guard), instant/nightly <strong>LED Control</strong>, and <strong>Wi-Fi Night Schedule</strong> (<code>2.4G</code>/<code>5G</code>/<code>Guest</code>) with boot-time reconciliation (<code>/etc/init.d/dashboard-schedules</code>).
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h4>📶 Wi-Fi Manager &amp; QR Sharing</h4>
-      Edit 2.4G/5G <strong>SSID, password, security and visibility</strong>, signal strength (<code>Low</code>/<code>Medium</code>/<code>High</code>), radio mode, channel (DFS-aware) and width on the <strong>Wi-Fi &amp; Guest</strong> page. Risky changes are <strong>undone automatically</strong> unless confirmed within 90 seconds. Add up to <strong>3 extra networks</strong> on one or both bands, each with an optional <strong>VLAN ID</strong> (own subnet, tagged on the LAN ports), refuse older devices with modes such as <code>AC only</code>, and share any network with an offline QR code.
-    </td>
-    <td width="50%" valign="top">
-      <h4>🧳 Isolated Guest Wi-Fi</h4>
-      Separate 2.4G guest network on its own subnet with <strong>internet-only access</strong>: LAN devices, private subnets and router admin ports are blocked by dedicated <code>iptables</code>/<code>ip6tables</code> chains. Optional auto-off timer and total speed limit.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h4>🖥️ Mini Servers Fleet &amp; 📷 IP Cameras (CCTV)</h4>
-      Monitor LAN Linux/Armbian/OpenWrt servers via a zero-dependency telemetry agent (<code>:9109</code>) and IP Cameras via ICMP + non-blocking <strong>RTSP TCP probe (<code>:554</code>)</strong>, snapshot preview, LAN client picker, and FLIP drag-and-drop reordering.
-    </td>
-    <td width="50%" valign="top">
-      <h4>🔔 24/7 Webhook Alerts &amp; ⬆️ 1-Click GitHub OTA Updates</h4>
-      Background Lua alert monitor (<strong>Telegram</strong> Forum Topics, <strong>ntfy</strong>, <strong>Discord</strong>), sidebar <strong>Update available</strong> badge, 1-click verified <strong>GitHub Release OTA self-updater</strong>, 12-section JSON Backup &amp; Restore, <code>Cmd/Ctrl + K</code> global search, collapsible sidebar, and fullscreen <strong>PWA</strong>.
+      <h4>🔔 Rich Bot Templates &amp; ⬆️ 1-Click GitHub OTA Updates</h4>
+      24/7 Lua alert monitor with <strong>17 customizable message templates</strong>, dynamic cron check interval (<code>1m–60m</code>), and provider-aware formatting (<strong>Telegram HTML</strong>, <strong>Discord Embeds</strong>, <strong>ntfy</strong>), paired with 1-click verified <strong>GitHub Release OTA</strong>, complete 15-section JSON Backup &amp; Restore, <code>Cmd/Ctrl + K</code> global search, and fullscreen <strong>PWA</strong>.
     </td>
   </tr>
 </table>
@@ -259,8 +304,8 @@ flowchart LR
   subgraph Router["Ruijie RG-MA3063 (IPQ5018 · OpenWrt 15.05.1)"]
     UHTTPD["uhttpd (:8088)<br/>Serves /www/dashboard (.gz)"]
     API["Lua 5.1 CGI Backend<br/>/www/cgi-bin/dashboard-api"]
-    RUNNERS["Native Lua 5.1 Runners (/usr/sbin)<br/>alert-monitor · client-control · speedtest<br/>schedule-runner · wifi-manager · updater"]
-    SYS["OpenWrt ubus · uci · tc / iptables · ECM<br/>/proc · /sys/leds · /etc/dashboard/*.json"]
+    RUNNERS["Native Lua 5.1 Runners (/usr/sbin)<br/>alert-monitor · client-control · speedtest · schedule-runner<br/>wifi-manager · traffic-collector · updater"]
+    SYS["OpenWrt ubus · uci · iw/iwinfo · dnsmasq · tc/iptables · ECM<br/>/proc · /sys/leds · /etc/dashboard/*.json · /tmp/*.json"]
   end
 
   subgraph LAN["Local Network, ISP & Cloud"]
@@ -281,6 +326,21 @@ flowchart LR
   RUNNERS -->|Webhook / OTA Release| HOOK
 ```
 
+### Router Scripts, Services & Persistent Configs
+
+| Component | Path on Router | Purpose |
+| :--- | :--- | :--- |
+| **CGI Backend API** | `/www/cgi-bin/dashboard-api` | Authenticated JSON API (`overview`, Wi-Fi, RF scan, traffic history, parental, QoS, speedtest, backup/restore, OTA) |
+| **Wi-Fi & RF Manager** | `/usr/sbin/dashboard-wifi-manager` | Main/Extra/Guest SSIDs, Local Routed & WAN Bridge VLANs, 90s auto-rollback, live TX power, dual-band RF channel scan & optimize |
+| **Traffic Collector** | `/usr/sbin/dashboard-traffic-collector` | NAND-safe WAN & per-client bandwidth accounting (`DASH_TRAFFIC_ACCT`), 30-point RAM telemetry ring-buffer, FUP cycle stats |
+| **Client Control & Parental** | `/usr/sbin/dashboard-client-control` | Per-client QoS (`tc`/HTB + `iptables`), manual blocks, conflict-safe parental schedules (`DASH_CLIENT_PARENTAL_FWD`), `dnsmasq` blocklist |
+| **Schedule Runner** | `/usr/sbin/dashboard-schedule-runner` | Cron-native Scheduled Reboot, LED Night Mode, Wi-Fi Night Schedule, and per-minute parental schedule evaluation |
+| **Alert Monitor** | `/usr/sbin/dashboard-alert-monitor` | 24/7 health monitor (SoC temp, servers, CCTV, WAN/ISP, unknown devices, FUP quota) with 17 customizable templates |
+| **WAN Speedtest** | `/usr/sbin/dashboard-speedtest` | 4-stream parallel router WAN speedtest with zero RAM buffering (`HTTP Fast` / `HTTPS`) |
+| **OTA Self-Updater** | `/usr/sbin/dashboard-updater` | Verified GitHub Releases downloader, SHA256 + `/overlay` guard, atomic installer preserving `/etc/dashboard/*.json` |
+| **Boot & Firewall Hooks** | `/etc/init.d/dashboard-{client-control,schedules,traffic}`<br/>`/etc/firewall.dashboard-clients` | Boot-time reconciliation for QoS, schedules, parental rules, traffic collector daemon, and firewall reload persistence |
+| **Persistent Configs** | `/etc/dashboard/*.json`<br/>`/tmp/dnsmasq.d/dashboard-blocklist.conf` | Servers, cameras, alerts, schedules, parental rules, known devices, aliases, client policies, port states, speedtest & traffic history |
+
 ### Target Hardware & Footprint
 
 | Spec | Value |
@@ -288,7 +348,7 @@ flowchart LR
 | **Target Router** | Ruijie RG-MA3063 (`Qualcomm IPQ5018`, 2-Core ARM, 185 MB RAM) |
 | **Firmware** | Stock OpenWrt Chaos Calmer `15.05.1` (`ipq/ipq50xx`, Kernel `4.4.60`) |
 | **Router Runtime** | Native `/usr/bin/lua`, `cjson`, `ubus`, `nixio`, `uhttpd` (No Node.js / `ucode`) |
-| **Storage Used** | `~760 KB` total on `/overlay` (pre-compressed `.js.gz` & `.css.gz` assets) |
+| **Storage Used** | `~1.7 MB` staged on `/overlay` (`~1.44 MB` uncompressed + pre-compressed `.js.gz`/`.css.gz`; `~614 KB` `.tar.gz` release archive) |
 | **Ports** | `:8088` (LAN-only via `! -i br-lan` firewall rule; WAN stays blocked) |
 
 ---
@@ -350,27 +410,32 @@ Open `http://<ROUTER_IP>:8088/cgi-bin/luci` and sign in (or set your `root` pass
 
 ---
 
-## 🚀 Installation
+## 🚀 Installation & Upgrade
 
-### Option 1: Quick Install from Pre-built Release (No Node.js Required)
+> [!IMPORTANT]
+> **Upgrading from `v0.2.0` to `v0.3.0`:** Run **Option 1** (pre-built tarball) or the installer script (**Option 2 / Option 3**) **once**. The older `v0.2.0` OTA updater does not yet know about the new `v0.3.0` backend scripts and services (`dashboard-wifi-manager`, `dashboard-traffic-collector`, and `/etc/init.d/dashboard-traffic`). All existing `/etc/dashboard/*.json` configurations are preserved automatically. Starting from `v0.3.0`, future updates can be installed in 1 click via **System & Logs → Dashboard Version & OTA Update**.
 
-Download `ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz` from the [**Latest GitHub Release**](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard/releases/latest), then upload and extract it directly onto the router:
+### Option 1: Quick Install / Upgrade from Pre-built Release (No Node.js Required)
+
+Download `ruijie-rg-ma3063-dashboard-v0.3.0-openwrt.tar.gz` from the [**Latest GitHub Release**](https://github.com/mohikhwan/ruijie-rg-ma3063-dashboard/releases/latest), then upload and extract it directly onto the router:
 
 ```bash
 # 1. Upload pre-built bundle to router
 scp -O -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa \
-  ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz admin@<ROUTER_IP>:/tmp/
+  ruijie-rg-ma3063-dashboard-v0.3.0-openwrt.tar.gz admin@<ROUTER_IP>:/tmp/
 
-# 2. Extract, enable boot hooks, and reload uhttpd (preserves /etc/dashboard/*.json)
+# 2. Extract, enable boot hooks, start traffic collector, and reload uhttpd (preserves /etc/dashboard/*.json)
 ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa admin@<ROUTER_IP> '
   rm -rf /www/dashboard/assets /www/dashboard/index.html &&
-  tar -xzf /tmp/ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz -C / &&
-  rm -f /tmp/ruijie-rg-ma3063-dashboard-v0.2.0-openwrt.tar.gz &&
+  tar -xzf /tmp/ruijie-rg-ma3063-dashboard-v0.3.0-openwrt.tar.gz -C / &&
+  rm -f /tmp/ruijie-rg-ma3063-dashboard-v0.3.0-openwrt.tar.gz &&
   [ -f /etc/dashboard/servers.json ] || cp /etc/dashboard/servers.json.example /etc/dashboard/servers.json &&
   chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-* /etc/init.d/dashboard-* /etc/firewall.dashboard-clients &&
   chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-* /etc/init.d/dashboard-* /etc/firewall.dashboard-clients /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard &&
   /etc/init.d/dashboard-client-control enable >/dev/null 2>&1 || true &&
   /etc/init.d/dashboard-schedules enable >/dev/null 2>&1 || true &&
+  /etc/init.d/dashboard-traffic enable >/dev/null 2>&1 || true &&
+  /etc/init.d/dashboard-traffic start </dev/null >/dev/null 2>&1 || true &&
   if ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
     uci set firewall.dashboard_clients=include
     uci set firewall.dashboard_clients.path="/etc/firewall.dashboard-clients"
@@ -382,11 +447,6 @@ ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa admin@<RO
   sync
 '
 ```
-
-> [!TIP]
-> Once installed on `v0.2.0+`, future updates can be installed directly inside **System & Logs → Dashboard Version & OTA Update** in 1 click!
->
-> Upgrading from `v0.2.0` by OTA: its updater does not know the new Wi-Fi manager file yet. If **Wi-Fi & Guest** reports that the manager is not installed, run the installer below once.
 
 ### Option 2: Build & Deploy from Source (macOS / Linux — Single SSH Session)
 
