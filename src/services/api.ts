@@ -210,7 +210,7 @@ const OUTDATED_BACKEND_ERROR =
   'Router API (/www/cgi-bin/dashboard-api) is outdated and does not support this action yet. Deploy the updated openwrt/www/cgi-bin/dashboard-api to your router.'
 
 function isOutdatedActionFallback(res: Response, data: Record<string, unknown>): boolean {
-  return res.ok && !('ok' in data) && 'source' in data
+  return res.ok && !('ok' in data) && 'source' in data && 'system' in data && 'memory' in data
 }
 
 async function safeReadJson(
@@ -1534,7 +1534,7 @@ export async function fetchTrafficHistory(
     const res = await fetchWithTimeout(
       `${base}?action=get_traffic_history`,
       { headers: { Accept: 'application/json' } },
-      6000
+      10000
     )
     const { data, parseError } = await safeReadJson(res)
     if (
@@ -1687,6 +1687,40 @@ let fallbackParentalConfig: ParentalConfig = {
   enabledCategories: [...DEFAULT_DEMO_PARENTAL_CONFIG.enabledCategories],
 }
 
+function normalizeParentalConfig(raw: Partial<ParentalConfig> | undefined): ParentalConfig {
+  const cfg = raw ?? DEFAULT_PARENTAL_CONFIG
+  const categoryOverrides =
+    cfg.categoryOverrides && typeof cfg.categoryOverrides === 'object' && !Array.isArray(cfg.categoryOverrides)
+      ? Object.fromEntries(
+          Object.entries(cfg.categoryOverrides)
+            .filter(([, v]) => Array.isArray(v))
+            .map(([k, v]) => [k, v.map(String)])
+        )
+      : undefined
+  const customCategories = Array.isArray(cfg.customCategories)
+    ? cfg.customCategories
+        .filter((c) => c && typeof c === 'object' && typeof c.id === 'string')
+        .map((c) => ({
+          id: String(c.id),
+          label: String(c.label || c.id),
+          domains: Array.isArray(c.domains) ? c.domains.map(String) : [],
+        }))
+    : undefined
+  const hiddenCategories = Array.isArray(cfg.hiddenCategories)
+    ? cfg.hiddenCategories.map(String) as ParentalConfig['hiddenCategories']
+    : undefined
+
+  return {
+    clientSchedules: Array.isArray(cfg.clientSchedules) ? cfg.clientSchedules : [],
+    blockedDomains: Array.isArray(cfg.blockedDomains) ? cfg.blockedDomains : [],
+    enabledCategories: Array.isArray(cfg.enabledCategories) ? cfg.enabledCategories : [],
+    domainBlockingEnabled: Boolean(cfg.domainBlockingEnabled),
+    ...(categoryOverrides && Object.keys(categoryOverrides).length > 0 ? { categoryOverrides } : {}),
+    ...(customCategories && customCategories.length > 0 ? { customCategories } : {}),
+    ...(hiddenCategories && hiddenCategories.length > 0 ? { hiddenCategories } : {}),
+  }
+}
+
 export async function fetchParentalConfig(
   settings: DashboardSettings
 ): Promise<ParentalResponse> {
@@ -1695,7 +1729,7 @@ export async function fetchParentalConfig(
     const res = await fetchWithTimeout(
       `${base}?action=get_parental`,
       { headers: { Accept: 'application/json' } },
-      5000
+      6000
     )
     const { data, parseError } = await safeReadJson(res)
     if (
@@ -1708,15 +1742,9 @@ export async function fetchParentalConfig(
       return generateFallbackParentalResponse(fallbackParentalConfig)
     }
     const parsed = data as Partial<ParentalResponse>
-    const cfg = parsed.config ?? DEFAULT_PARENTAL_CONFIG
     return {
       source: 'live',
-      config: {
-        clientSchedules: Array.isArray(cfg.clientSchedules) ? cfg.clientSchedules : [],
-        blockedDomains: Array.isArray(cfg.blockedDomains) ? cfg.blockedDomains : [],
-        enabledCategories: Array.isArray(cfg.enabledCategories) ? cfg.enabledCategories : [],
-        domainBlockingEnabled: Boolean(cfg.domainBlockingEnabled),
-      },
+      config: normalizeParentalConfig(parsed.config),
       localTime: typeof parsed.localTime === 'string' ? parsed.localTime : '',
       serverTimestamp: Number(parsed.serverTimestamp || Math.floor(Date.now() / 1000)),
       activeBlockedMacs: Array.isArray(parsed.activeBlockedMacs) ? parsed.activeBlockedMacs : [],
@@ -1763,7 +1791,7 @@ export async function saveParentalConfig(
         response: parsed.config
           ? {
               source: 'live',
-              config: parsed.config,
+              config: normalizeParentalConfig(parsed.config),
               localTime: typeof parsed.localTime === 'string' ? parsed.localTime : '',
               serverTimestamp: Number(parsed.serverTimestamp || Math.floor(Date.now() / 1000)),
               activeBlockedMacs: Array.isArray(parsed.activeBlockedMacs)
@@ -1829,7 +1857,7 @@ export async function overrideParentalClient(
         response: parsed.config
           ? {
               source: 'live',
-              config: parsed.config,
+              config: normalizeParentalConfig(parsed.config),
               localTime: typeof parsed.localTime === 'string' ? parsed.localTime : '',
               serverTimestamp: Number(parsed.serverTimestamp || Math.floor(Date.now() / 1000)),
               activeBlockedMacs: Array.isArray(parsed.activeBlockedMacs)

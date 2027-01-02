@@ -1279,10 +1279,9 @@ export const ParentalControlsPanel: React.FC<ParentalControlsPanelProps> = ({
           </div>
 
           <p className="mt-3 shrink-0 border-t border-slate-200/70 pt-2.5 text-[10.5px] leading-relaxed text-slate-400 dark:border-white/10">
-            Blocks domain &amp; subdomains for all LAN/Wi-Fi clients using router DNS (
-            <code className="font-mono-tabular">0.0.0.0</code> /{' '}
-            <code className="font-mono-tabular">::</code>). Clients using encrypted DoH/DoT bypass
-            router DNS.
+            Returns <code className="font-mono-tabular">NXDOMAIN</code> for domain &amp; subdomains
+            (IPv4/IPv6) for clients using router DNS. Clients with encrypted DoH/DoT or custom DNS
+            bypass router DNS.
           </p>
         </section>
       </div>
